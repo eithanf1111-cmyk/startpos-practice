@@ -254,6 +254,7 @@ namespace {
 
         const float fallbackY = editor->m_player1->getPositionY();
         constexpr float SAMPLE_RANGE = 540.f;
+        constexpr float ROUTE_MARKER_MAX_DISTANCE = 360.f;
         constexpr float ROUTE_CLUSTER_RADIUS = 90.f;
         constexpr float HAZARD_CLUSTER_RADIUS = 75.f;
         constexpr float TWO_LANE_MIN_SEPARATION = 120.f;
@@ -267,6 +268,7 @@ namespace {
         struct YCluster {
             float y;
             float score;
+            int objectCount;
         };
 
         std::vector<YSample> routeSamples;
@@ -311,15 +313,19 @@ namespace {
                 }
             );
 
-            float totalWeight = 0.f;
-            float weightedY = 0.f;
-            for (const auto& sample : routeSamples) {
-                if (std::abs(sample.y - nearest->y) > ROUTE_CLUSTER_RADIUS) continue;
-                totalWeight += sample.weight;
-                weightedY += sample.y * sample.weight;
-            }
+            // A distant marker may belong to a different part of the level.
+            if (std::abs(nearest->x - x) <= ROUTE_MARKER_MAX_DISTANCE) {
+                float totalWeight = 0.f;
+                float weightedY = 0.f;
+                for (const auto& sample : routeSamples) {
+                    if (std::abs(sample.y - nearest->y) > ROUTE_CLUSTER_RADIUS) continue;
+                    if (std::abs(sample.x - nearest->x) > ROUTE_MARKER_MAX_DISTANCE) continue;
+                    totalWeight += sample.weight;
+                    weightedY += sample.y * sample.weight;
+                }
 
-            return totalWeight > 0.f ? weightedY / totalWeight : nearest->y;
+                return totalWeight > 0.f ? weightedY / totalWeight : nearest->y;
+            }
         }
 
         // If there are no route markers, infer the local lane from hazard rows.
@@ -329,6 +335,7 @@ namespace {
             for (const auto& anchor : hazardSamples) {
                 float score = 0.f;
                 float weightedY = 0.f;
+                int objectCount = 0;
 
                 for (const auto& sample : hazardSamples) {
                     const float dy = std::abs(sample.y - anchor.y);
@@ -338,20 +345,29 @@ namespace {
                     const float weight = sample.weight * verticalWeight;
                     score += weight;
                     weightedY += sample.y * weight;
+                    ++objectCount;
                 }
 
-                if (score > 0.f) clusters.push_back({ weightedY / score, score });
+                if (score > 0.f) {
+                    clusters.push_back({ weightedY / score, score, objectCount });
+                }
             }
 
             std::sort(clusters.begin(), clusters.end(), [](const auto& a, const auto& b) {
                 return a.score > b.score;
             });
 
-            if (!clusters.empty() && clusters.front().score >= 1.0f) {
+            // Only infer a corridor when both upper and lower hazard rows
+            // are supported by multiple objects. A lone spike row does not
+            // tell us where the player is: it may be on the floor or ceiling.
+            if (!clusters.empty() &&
+                clusters.front().objectCount >= 2 &&
+                clusters.front().score >= 1.0f) {
                 const auto& strongest = clusters.front();
 
                 for (size_t i = 1; i < clusters.size(); ++i) {
                     const auto& other = clusters[i];
+                    if (other.objectCount < 2) continue;
                     if (std::abs(strongest.y - other.y) < TWO_LANE_MIN_SEPARATION) continue;
 
                     if (other.score >= strongest.score * SECOND_LANE_WEIGHT) {
@@ -359,20 +375,7 @@ namespace {
                     }
                     break;
                 }
-
-                return strongest.y;
             }
-
-            // A single nearby hazard is still useful for a difficulty start
-            // placed just before that obstacle (the usual 150-unit lead-in).
-            const auto nearest = std::min_element(
-                hazardSamples.begin(),
-                hazardSamples.end(),
-                [x](const auto& a, const auto& b) {
-                    return std::abs(a.x - x) < std::abs(b.x - x);
-                }
-            );
-            if (std::abs(nearest->x - x) <= 180.f) return nearest->y;
         }
 
         // Portals are a last-resort clue; their vertical placement is less
