@@ -1,57 +1,48 @@
 # StartPos Practice
 
-A small Geode mod for Geometry Dash. When a level is opened in the editor, it adds a real Start Position at the point that corresponds to 50% progress.
+A Geode mod for Geometry Dash that automatically creates a useful set of Start Positions when a level is opened in the editor.
 
-## How the 50% position is calculated
+## What it does
 
-Geometry Dash has two percentage systems:
+The mod creates two kinds of practice positions:
 
-- **Unverified / legacy levels:** percentage is based on horizontal position. The mod uses half of the game's calculated level length (m_levelLength), which includes the end-wall space after the final object.
-- **Levels with a saved 2.2+ verification time:** percentage is based on elapsed level time. The saved GJGameLevel::m_timestamp is stored in 240 Hz ticks, so the mod calculates the halfway time as m_timestamp / 480 seconds.
+- **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
+- **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
 
-For verified-time levels, the mod calls Geometry Dash's own LevelEditorLayer::posForTime conversion to turn that time into an X coordinate. This is preferable to manually estimating movement: the game's editor timeline is built around its speed/time mapping, so speed portals and TimeWarp are handled by the same native conversion used by the game.
+Existing Start Positions are preserved. The mod checks for an existing Start Position near each suggestion before creating another one, so reopening the editor does not keep adding duplicates.
 
-If the saved verification time is stale because the level was edited after its last successful verification, the Start Position follows the percentage mapping the game currently uses (which may also be stale until the level is verified again).
+## Progress calculation
 
-## Current behavior
+For levels with a saved 2.2+ verification time, the mod converts 25%, 50%, and 75% of the saved time into X positions using Geometry Dash's native `LevelEditorLayer::posForTime()` function. The timestamp is stored in 240 Hz ticks.
 
-- Uses Geometry Dash's Start Position object (object ID 31).
-- Automatically places the Start Position when the editor opens.
-- Uses the game's saved verification time and native time-to-position conversion when available.
-- Falls back to half of the game's calculated spatial level length for unverified / legacy levels.
-- Keeps the editor player's current Y coordinate.
-- If it finds a Start Position at the previous version's old estimated midpoint, it moves that one to the new calculated location rather than leaving the outdated position behind.
-- Does not overwrite unrelated Start Positions elsewhere in the level.
+For unverified / legacy levels, it uses the game's calculated spatial level length (`m_levelLength`). If that value is not initialized, it falls back to the rightmost object plus an end-wall padding estimate.
 
-**Limitations:** unusual gameplay involving reverse movement, teleportation, or custom trigger-driven movement can make a single time-to-position conversion less representative of the actual route. Platformer levels are not the primary target of this first implementation.
+## Difficulty-analysis algorithm
+
+The first version uses a geometry-based heuristic. It does not claim to know the exact difficulty of a section; it identifies likely demanding areas from object layout.
+
+1. Collect hazards, interactive objects (rings and pads), and gameplay-transition portals. Ordinary decoration and solid blocks are ignored so visual clutter does not automatically count as difficulty.
+2. Sort those objects by horizontal position.
+3. Scan the level using overlapping 600-unit windows, advancing 300 units at a time.
+4. Give each window a score from:
+   - hazard density (45%)
+   - closely spaced hazards, within 110 units (25%)
+   - interactive objects (15%)
+   - gameplay-transition portals (15%)
+5. Keep local score peaks above a minimum threshold. This prevents every overlapping window from becoming a separate suggestion.
+6. Place each difficulty Start Position 150 units before the first hazard in its window, giving the player a short lead-in.
+7. Prefer the highest-scoring sections first, enforce at least 700 units between difficulty suggestions, and cap the number of extra difficulty positions at eight.
+
+The 25%, 50%, and 75% coverage positions are always considered independently of the difficulty suggestions.
+
+## Limitations
+
+- This is a first-pass heuristic, not a true simulation of player difficulty. It may miss difficult gameplay that relies on movement, timing, slopes, moving objects, trigger interactions, or unusual physics.
+- Dense object placement does not always mean difficult gameplay; decoration is ignored, but some gameplay objects can still be misleading.
+- The difficulty analysis uses horizontal object positions. In unusual levels with teleportation, reverse movement, or custom trigger-driven movement, the suggested locations may not line up perfectly with perceived progress.
+- The current implementation keeps the editor player's Y coordinate for each generated Start Position.
+- Suggested positions are added directly to the level. Review them in the editor and remove or move any that are not useful.
 
 ## Build
 
-This is a Geode C++ mod. Install the Geode SDK, set the GEODE_SDK environment variable, then configure and build with CMake using the standard Geode mod workflow.
-
-## Future: automatic practice-position algorithm
-
-The planned algorithm should choose useful *section beginnings*, not simply divide every level into equal chunks.
-
-1. **Read the level geometry.** Parse objects and sort them by X coordinate. Identify hazards, gaps, moving objects, portals, speed changes, mode changes, gravity changes, and other gameplay transitions.
-2. **Divide the level into short analysis windows.** For each window, calculate features such as hazard density, nearby object spacing, number of transitions, timing precision demands, and how abruptly the difficulty changes.
-3. **Calculate a difficulty score.** Combine normalized feature values into a score. For example, a dense sequence of closely spaced hazards after a speed portal should score higher than a long empty corridor.
-4. **Find difficult sections.** Smooth the scores across neighboring windows, then find local peaks. Merge peaks that are very close so the mod does not create many nearly identical Start Positions.
-5. **Place the Start Position before the challenge.** Move each candidate slightly earlier than the detected difficulty peak. This gives the player enough lead-in to learn the approach, rather than spawning them directly inside the hard part.
-6. **Choose a useful number of positions.** Rank candidates by score, keep the strongest ones, and enforce a minimum distance between them. Always keep the 50% position as a baseline in the initial version.
-7. **Improve with play data.** Optionally let the player record attempts. Repeated deaths or resets around the same section can increase that section's priority; consistent clears can lower it.
-
-### Candidate scoring (conceptual)
-
-For each window i:
-
-    score[i] =
-        0.30 * hazard_density[i]
-      + 0.20 * precision_demand[i]
-      + 0.20 * transition_count[i]
-      + 0.15 * movement_complexity[i]
-      + 0.15 * recent_failure_rate[i]
-
-Each input is normalized to the range 0–1. The weights are starting values for testing, not proven constants. If no attempt data is available, redistribute the failure-rate weight across the geometry-based features.
-
-The final system should let players preview, move, and remove suggested positions before saving them. Geometry alone cannot perfectly measure difficulty, so player feedback and actual attempt results should refine the suggestions.
+This is a Geode C++ mod. Install the Geode SDK, set the `GEODE_SDK` environment variable, then configure and build with CMake using the standard Geode mod workflow.
