@@ -12,16 +12,7 @@ namespace {
             return;
         }
 
-        // Avoid adding another copy if the editor is initialized more than once.
-        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
-            if (object && object->m_objectID == START_POS_OBJECT_ID) {
-                log::info("StartPos Practice: this level already has a Start Position.");
-                return;
-            }
-        }
-
         // Estimate the level's horizontal extent from its placed objects.
-        // Start positions themselves are excluded from this calculation.
         float rightmostX = 0.f;
         for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
             if (!object || object->m_objectID == START_POS_OBJECT_ID) continue;
@@ -34,6 +25,16 @@ namespace {
         }
 
         const float halfwayX = rightmostX * 0.5f;
+
+        // Only skip placement if a Start Position already exists at this point.
+        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+            if (object && object->m_objectID == START_POS_OBJECT_ID &&
+                std::abs(object->getPositionX() - halfwayX) < 1.f) {
+                log::info("StartPos Practice: a Start Position already exists at the estimated halfway point.");
+                return;
+            }
+        }
+
         const CCPoint playerPosition = editor->m_player1->getPosition();
         const CCPoint startPosition = { halfwayX, playerPosition.y };
 
@@ -46,7 +47,6 @@ namespace {
             return;
         }
 
-        // Match the Start Position's initial player state to the editor's current player.
         start->setStartPos(startPosition);
         log::info("StartPos Practice: placed a Start Position at x={:.1f} (estimated 50%).", halfwayX);
     }
@@ -56,7 +56,6 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorUI::init(editor)) return false;
 
-        // EditorUI is created after the level's objects have been loaded.
         // Defer one frame so the editor and player are fully initialized.
         this->scheduleOnce(schedule_selector(StartPosPracticeEditorUI::placeStartPosition), 0.f);
         return true;
