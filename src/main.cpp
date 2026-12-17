@@ -257,7 +257,6 @@ namespace {
         struct YSample {
             float y;
             float weight;
-            bool routeMarker;
         };
         std::vector<YSample> samples;
         int routeMarkerCount = 0;
@@ -294,7 +293,7 @@ namespace {
             const float proximityWeight = 1.f - 0.6f * (dx / SAMPLE_RANGE);
             const float y = object->getPositionY();
             if (!std::isfinite(y)) continue;
-            samples.push_back({ y, weight * proximityWeight, routeMarker });
+            samples.push_back({ y, weight * proximityWeight });
         }
 
         if (samples.empty() || (routeMarkerCount == 0 && hazardCount < 3)) {
@@ -328,7 +327,7 @@ namespace {
 
         // If objects are spread across multiple vertical lanes, don't pretend
         // that their average is a reliable player position.
-        if (clusteredWeight < totalWeight * 0.55f && routeMarkerCount < 2) {
+        if (clusteredWeight < totalWeight * 0.55f) {
             return fallbackY;
         }
 
