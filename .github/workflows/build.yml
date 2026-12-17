@@ -1,0 +1,16 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Geode SDK
+        uses: geode-sdk/cli@main
+      - name: Build mod
+        run: geode build
