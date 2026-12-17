@@ -22,9 +22,9 @@ For unverified / legacy levels, it uses the game's calculated spatial level leng
 Every generated Start Position receives an estimated **X and Y**. The mod does not copy one fixed Y value to every position.
 
 1. The game's timeline conversion is used only to find the X coordinate for verified-level coverage positions. Its Y value is not treated as the player's Y, because it is not a simulation of the player's movement or inputs.
-2. The mod first looks for nearby rings, pads, and orbs (including gravity and spider variants). These are direct clues to where the player is expected to travel. The closest marker is preferred, with nearby markers at a similar height blended together.
-3. If there is no nearby route marker, the mod examines hazard positions within 540 editor units. It finds the strongest vertical hazard row. When two separated rows have similar support, it uses the midpoint between them as an estimate of the playable corridor.
-4. If neither route markers nor hazard geometry provide enough evidence, it falls back to the editor preview player's Y instead of making an unsupported guess.
+2. The mod first looks for rings, pads, and orbs within 360 editor units of the target X (including gravity and spider variants). These are the strongest clues to where the player is expected to travel. The closest marker is preferred, with nearby markers at a similar height blended together.
+3. If there is no nearby route marker, it examines hazard positions within 540 editor units. It only infers a playable corridor when it finds two separated vertical hazard rows, each supported by multiple objects, with similar strength; it then uses the midpoint between them. A single row of spikes is not enough evidence to identify the player's lane.
+4. Nearby portals are used as a weaker clue when route markers and a two-row hazard corridor are unavailable. If there still is not enough evidence, it falls back to the editor preview player's Y instead of making an unsupported guess.
 
 The generated positions log both X and Y in the Geode console to make testing easier.
 
