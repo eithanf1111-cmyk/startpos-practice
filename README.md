@@ -1,20 +1,33 @@
 # StartPos Practice
 
-A small Geode mod for Geometry Dash. Its first version has one job: when a level is opened in the editor, it adds a real Start Position object at an estimated 50% point.
+A small Geode mod for Geometry Dash. When a level is opened in the editor, it adds a real Start Position at the point that corresponds to 50% progress.
+
+## How the 50% position is calculated
+
+Geometry Dash has two percentage systems:
+
+- **Unverified / legacy levels:** percentage is based on horizontal position. The mod uses half of the game's calculated level length (m_levelLength), which includes the end-wall space after the final object.
+- **Levels with a saved 2.2+ verification time:** percentage is based on elapsed level time. The saved GJGameLevel::m_timestamp is stored in 240 Hz ticks, so the mod calculates the halfway time as m_timestamp / 480 seconds.
+
+For verified-time levels, the mod calls Geometry Dash's own LevelEditorLayer::posForTime conversion to turn that time into an X coordinate. This is preferable to manually estimating movement: the game's editor timeline is built around its speed/time mapping, so speed portals and TimeWarp are handled by the same native conversion used by the game.
+
+If the saved verification time is stale because the level was edited after its last successful verification, the Start Position follows the percentage mapping the game currently uses (which may also be stale until the level is verified again).
 
 ## Current behavior
 
 - Uses Geometry Dash's Start Position object (object ID 31).
-- Estimates the level's horizontal extent from the rightmost non-Start-Position object.
-- Places the Start Position at half of that X coordinate.
-- Uses the editor player's current Y coordinate.
-- Does not add a second Start Position if the level already contains one.
+- Automatically places the Start Position when the editor opens.
+- Uses the game's saved verification time and native time-to-position conversion when available.
+- Falls back to half of the game's calculated spatial level length for unverified / legacy levels.
+- Keeps the editor player's current Y coordinate.
+- If it finds a Start Position at the previous version's old estimated midpoint, it moves that one to the new calculated location rather than leaving the outdated position behind.
+- Does not overwrite unrelated Start Positions elsewhere in the level.
 
-**Important:** this first version estimates the level end from object positions. It does not yet calculate the game's exact percentage mapping, and it has not been compiled or tested in-game in this environment. Long objects extending beyond their origin, empty sections after the last object, and unusual layouts can make the estimate differ from the displayed 50%.
+**Limitations:** unusual gameplay involving reverse movement, teleportation, or custom trigger-driven movement can make a single time-to-position conversion less representative of the actual route. Platformer levels are not the primary target of this first implementation.
 
 ## Build
 
-This is a Geode C++ mod. Install the Geode SDK, set the `GEODE_SDK` environment variable, then configure and build with CMake using the standard Geode mod workflow.
+This is a Geode C++ mod. Install the Geode SDK, set the GEODE_SDK environment variable, then configure and build with CMake using the standard Geode mod workflow.
 
 ## Future: automatic practice-position algorithm
 
@@ -30,16 +43,14 @@ The planned algorithm should choose useful *section beginnings*, not simply divi
 
 ### Candidate scoring (conceptual)
 
-For each window `i`:
+For each window i:
 
-```text
-score[i] =
-    0.30 * hazard_density[i]
-  + 0.20 * precision_demand[i]
-  + 0.20 * transition_count[i]
-  + 0.15 * movement_complexity[i]
-  + 0.15 * recent_failure_rate[i]
-```
+    score[i] =
+        0.30 * hazard_density[i]
+      + 0.20 * precision_demand[i]
+      + 0.20 * transition_count[i]
+      + 0.15 * movement_complexity[i]
+      + 0.15 * recent_failure_rate[i]
 
 Each input is normalized to the range 0–1. The weights are starting values for testing, not proven constants. If no attempt data is available, redistribute the failure-rate weight across the geometry-based features.
 
