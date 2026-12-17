@@ -1,0 +1,14 @@
+{
+  "geode": "4.0.0",
+  "gd": {
+    "win": "2.2074",
+    "android": "2.2074",
+    "mac": "2.2074",
+    "ios": "2.2074"
+  },
+  "id": "eithanf1111.startpos-practice",
+  "name": "StartPos Practice",
+  "version": "v1.0.0",
+  "developer": "eithanf1111",
+  "description": "Automatically adds one Start Position at 50% of the level when opening it in the editor."
+}
