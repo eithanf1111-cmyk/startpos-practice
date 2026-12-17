@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 using namespace geode::prelude;
 
@@ -11,148 +12,287 @@ namespace {
     constexpr float LEGACY_END_WALL_PADDING = 355.f;
     constexpr float GAME_TICKS_PER_SECOND = 240.f;
 
+    constexpr float ANALYSIS_WINDOW = 600.f;
+    constexpr float ANALYSIS_STEP = 300.f;
+    constexpr float CHALLENGE_LEAD_IN = 150.f;
+    constexpr float MIN_SUGGESTION_SPACING = 700.f;
+    constexpr float EXISTING_STARTPOS_TOLERANCE = 40.f;
+    constexpr size_t MAX_DIFFICULTY_POSITIONS = 8;
+
     struct LevelExtent {
         float rightmostObjectX = 0.f;
         float oldEstimatedHalfwayX = 0.f;
     };
 
+    struct AnalysisObject {
+        float x = 0.f;
+        GameObjectType type = GameObjectType::Decoration;
+    };
+
+    struct WindowScore {
+        float startX = 0.f;
+        float score = 0.f;
+        float firstHazardX = -1.f;
+    };
+
     LevelExtent getLevelExtent(LevelEditorLayer* editor) {
         LevelExtent extent;
-
-        if (!editor || !editor->m_objects) {
-            return extent;
-        }
+        if (!editor || !editor->m_objects) return extent;
 
         for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
-            if (!object || object->m_objectID == START_POS_OBJECT_ID) {
-                continue;
-            }
-
-            extent.rightmostObjectX = std::max(
-                extent.rightmostObjectX,
-                object->getPositionX()
-            );
+            if (!object || object->m_objectID == START_POS_OBJECT_ID) continue;
+            extent.rightmostObjectX = std::max(extent.rightmostObjectX, object->getPositionX());
         }
 
         extent.oldEstimatedHalfwayX = extent.rightmostObjectX * 0.5f;
         return extent;
     }
 
-    float getHalfwayX(LevelEditorLayer* editor, const LevelExtent& extent) {
-        if (!editor || !editor->m_level) {
-            return -1.f;
-        }
+    float getPositionForProgress(LevelEditorLayer* editor, float progress, const LevelExtent& extent) {
+        if (!editor || !editor->m_level) return -1.f;
+        progress = std::clamp(progress, 0.f, 1.f);
 
-        // In 2.2+, m_timestamp stores the successful verification duration
-        // in 240 Hz ticks. The vanilla percentage is elapsed level time /
-        // this duration, so 50% is half of the stored verification time.
-        //
-        // Use the editor's own time-to-position conversion. It uses the
-        // game's timeline data, including speed portals and TimeWarp.
         const int verifiedTicks = editor->m_level->m_timestamp;
         if (verifiedTicks > 0) {
-            const float halfwayTime =
-                static_cast<float>(verifiedTicks) /
-                (GAME_TICKS_PER_SECOND * 2.f);
-
-            const CCPoint halfwayPosition = editor->posForTime(halfwayTime);
-
-            if (std::isfinite(halfwayPosition.x) && halfwayPosition.x > 0.f) {
-                log::info(
-                    "StartPos Practice: verified-time midpoint is {:.3f}s ({} ticks), x={:.1f}.",
-                    halfwayTime,
-                    verifiedTicks,
-                    halfwayPosition.x
-                );
-                return halfwayPosition.x;
-            }
-
-            log::warn(
-                "StartPos Practice: game's time-to-position conversion returned an invalid X; trying spatial fallback."
-            );
+            const float time = static_cast<float>(verifiedTicks) * progress / GAME_TICKS_PER_SECOND;
+            const CCPoint position = editor->posForTime(time);
+            if (std::isfinite(position.x) && position.x > 0.f) return position.x;
         }
 
-        // Unverified / legacy levels use position-based percentage.
-        // m_levelLength is the game's calculated spatial endpoint (end wall),
-        // so this also includes the empty distance after the final object.
         if (std::isfinite(editor->m_levelLength) && editor->m_levelLength > 0.f) {
-            log::info(
-                "StartPos Practice: no verification timestamp; using half of spatial level length {:.1f}.",
-                editor->m_levelLength
-            );
-            return editor->m_levelLength * 0.5f;
+            return editor->m_levelLength * progress;
         }
 
-        // Last-resort fallback for an editor state where m_levelLength
-        // has not been initialized yet.
         if (extent.rightmostObjectX > 0.f) {
-            const float estimatedEnd =
-                extent.rightmostObjectX + LEGACY_END_WALL_PADDING;
-            log::warn(
-                "StartPos Practice: m_levelLength unavailable; using last-object fallback."
-            );
-            return estimatedEnd * 0.5f;
+            return (extent.rightmostObjectX + LEGACY_END_WALL_PADDING) * progress;
         }
-
         return -1.f;
     }
 
-    void addHalfwayStartPosition(LevelEditorLayer* editor) {
+    bool isHazard(GameObjectType type) {
+        return type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
+    }
+
+    bool isInteractive(GameObjectType type) {
+        switch (type) {
+            case GameObjectType::YellowJumpPad:
+            case GameObjectType::PinkJumpPad:
+            case GameObjectType::RedJumpPad:
+            case GameObjectType::YellowJumpRing:
+            case GameObjectType::PinkJumpRing:
+            case GameObjectType::RedJumpRing:
+            case GameObjectType::GreenRing:
+            case GameObjectType::DropRing:
+            case GameObjectType::DashRing:
+            case GameObjectType::GravityDashRing:
+            case GameObjectType::SpiderOrb:
+            case GameObjectType::TeleportOrb:
+            case GameObjectType::CustomRing:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool isTransition(GameObjectType type) {
+        switch (type) {
+            case GameObjectType::InverseGravityPortal:
+            case GameObjectType::NormalGravityPortal:
+            case GameObjectType::ShipPortal:
+            case GameObjectType::CubePortal:
+            case GameObjectType::BallPortal:
+            case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal:
+            case GameObjectType::RobotPortal:
+            case GameObjectType::SpiderPortal:
+            case GameObjectType::SwingPortal:
+            case GameObjectType::RegularSizePortal:
+            case GameObjectType::MiniSizePortal:
+            case GameObjectType::DualPortal:
+            case GameObjectType::SoloPortal:
+            case GameObjectType::TeleportPortal:
+            case GameObjectType::InverseMirrorPortal:
+            case GameObjectType::NormalMirrorPortal:
+            case GameObjectType::GravityTogglePortal:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    std::vector<AnalysisObject> collectAnalysisObjects(LevelEditorLayer* editor, float endX) {
+        std::vector<AnalysisObject> objects;
+        if (!editor || !editor->m_objects) return objects;
+
+        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+            if (!object || object->m_objectID == START_POS_OBJECT_ID) continue;
+            const float x = object->getPositionX();
+            if (!std::isfinite(x) || x < 0.f || x > endX) continue;
+
+            // Ignore ordinary decoration and solid blocks for the first pass:
+            // their visual density is not a reliable measure of gameplay difficulty.
+            const auto type = object->m_objectType;
+            if (isHazard(type) || isInteractive(type) || isTransition(type)) {
+                objects.push_back({ x, type });
+            }
+        }
+
+        std::sort(objects.begin(), objects.end(), [](const auto& a, const auto& b) {
+            return a.x < b.x;
+        });
+        return objects;
+    }
+
+    std::vector<float> findDifficultyStarts(LevelEditorLayer* editor, float endX) {
+        std::vector<float> suggestions;
+        const auto objects = collectAnalysisObjects(editor, endX);
+        if (objects.empty() || endX <= ANALYSIS_WINDOW) return suggestions;
+
+        std::vector<WindowScore> scores;
+        for (float start = 0.f; start + ANALYSIS_WINDOW <= endX; start += ANALYSIS_STEP) {
+            const float finish = start + ANALYSIS_WINDOW;
+            int hazards = 0;
+            int interactions = 0;
+            int transitions = 0;
+            int closeHazardPairs = 0;
+            float firstHazard = -1.f;
+            float previousHazard = -1.f;
+
+            for (const auto& object : objects) {
+                if (object.x < start) continue;
+                if (object.x >= finish) break;
+
+                if (isHazard(object.type)) {
+                    ++hazards;
+                    if (firstHazard < 0.f) firstHazard = object.x;
+                    if (previousHazard >= 0.f && object.x - previousHazard <= 110.f) {
+                        ++closeHazardPairs;
+                    }
+                    previousHazard = object.x;
+                }
+                if (isInteractive(object.type)) ++interactions;
+                if (isTransition(object.type)) ++transitions;
+            }
+
+            if (hazards == 0 && interactions == 0 && transitions == 0) continue;
+
+            // Geometry-only heuristic, normalized and capped so a single
+            // extremely dense cluster cannot dominate every other section.
+            const float hazardScore = std::min(hazards / 7.f, 1.f);
+            const float precisionScore = std::min(closeHazardPairs / 3.f, 1.f);
+            const float interactionScore = std::min(interactions / 5.f, 1.f);
+            const float transitionScore = std::min(transitions / 3.f, 1.f);
+            const float total =
+                0.45f * hazardScore +
+                0.25f * precisionScore +
+                0.15f * interactionScore +
+                0.15f * transitionScore;
+
+            scores.push_back({ start, total, firstHazard });
+        }
+
+        // Keep local peaks, rather than every overlapping window.
+        std::vector<WindowScore> peaks;
+        for (size_t i = 0; i < scores.size(); ++i) {
+            const float before = i > 0 ? scores[i - 1].score : -1.f;
+            const float after = i + 1 < scores.size() ? scores[i + 1].score : -1.f;
+            if (scores[i].score >= 0.28f &&
+                scores[i].score >= before &&
+                scores[i].score >= after) {
+                peaks.push_back(scores[i]);
+            }
+        }
+
+        std::sort(peaks.begin(), peaks.end(), [](const auto& a, const auto& b) {
+            return a.score > b.score;
+        });
+
+        for (const auto& peak : peaks) {
+            if (peak.firstHazardX < 0.f) continue;
+            const float candidate = std::max(0.f, peak.firstHazardX - CHALLENGE_LEAD_IN);
+
+            bool tooClose = false;
+            for (float chosen : suggestions) {
+                if (std::abs(chosen - candidate) < MIN_SUGGESTION_SPACING) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+
+            suggestions.push_back(candidate);
+            if (suggestions.size() >= MAX_DIFFICULTY_POSITIONS) break;
+        }
+
+        std::sort(suggestions.begin(), suggestions.end());
+        return suggestions;
+    }
+
+    bool hasStartPositionNear(LevelEditorLayer* editor, float x) {
+        if (!editor || !editor->m_objects) return false;
+        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+            if (object && object->m_objectID == START_POS_OBJECT_ID &&
+                std::abs(object->getPositionX() - x) <= EXISTING_STARTPOS_TOLERANCE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool addStartPosition(LevelEditorLayer* editor, float x, const char* label) {
+        if (!editor || !editor->m_player1 || !editor->m_objects) return false;
+        if (!std::isfinite(x) || x <= 0.f || hasStartPositionNear(editor, x)) return false;
+
+        const CCPoint position = { x, editor->m_player1->getPositionY() };
+        auto start = typeinfo_cast<StartPosObject*>(
+            editor->createObject(START_POS_OBJECT_ID, position, false)
+        );
+        if (!start) {
+            log::error("StartPos Practice: failed to create {} Start Position.", label);
+            return false;
+        }
+
+        start->setStartPos(position);
+        log::info("StartPos Practice: placed {} Start Position at x={:.1f}.", label, x);
+        return true;
+    }
+
+    void generatePracticePositions(LevelEditorLayer* editor) {
         if (!editor || !editor->m_player1 || !editor->m_objects || !editor->m_level) {
-            log::warn("StartPos Practice: editor is not ready; skipping placement.");
+            log::warn("StartPos Practice: editor is not ready; skipping generation.");
             return;
         }
 
         const LevelExtent extent = getLevelExtent(editor);
-        const float halfwayX = getHalfwayX(editor, extent);
-
-        if (!std::isfinite(halfwayX) || halfwayX <= 0.f) {
-            log::warn("StartPos Practice: couldn't determine the 50% position.");
+        float endX = editor->m_levelLength;
+        if (!std::isfinite(endX) || endX <= 0.f) {
+            endX = extent.rightmostObjectX + LEGACY_END_WALL_PADDING;
+        }
+        if (!std::isfinite(endX) || endX <= 0.f) {
+            log::warn("StartPos Practice: couldn't determine the level length.");
             return;
         }
 
-        const CCPoint startPosition = {
-            halfwayX,
-            editor->m_player1->getPositionY()
-        };
-
-        // If the previous version placed its Start Position at rightmostX / 2,
-        // move that old generated position instead of leaving a stale duplicate.
-        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
-            if (!object || object->m_objectID != START_POS_OBJECT_ID) {
-                continue;
-            }
-
-            if (std::abs(object->getPositionX() - halfwayX) < 1.f) {
-                log::info("StartPos Practice: a Start Position already exists at the calculated 50% point.");
-                return;
-            }
-
-            if (extent.oldEstimatedHalfwayX > 0.f &&
-                std::abs(object->getPositionX() - extent.oldEstimatedHalfwayX) < 1.f) {
-                if (auto start = typeinfo_cast<StartPosObject*>(object)) {
-                    start->setPosition(startPosition);
-                    start->setStartPos(startPosition);
-                    log::info(
-                        "StartPos Practice: moved the previous estimated Start Position to x={:.1f}.",
-                        halfwayX
-                    );
-                    return;
-                }
-            }
+        // Coverage positions provide a simple route through the entire level.
+        // Difficulty positions add focused practice before dense/challenging parts.
+        int addedCoverage = 0;
+        for (float progress : { 0.25f, 0.50f, 0.75f }) {
+            const float x = getPositionForProgress(editor, progress, extent);
+            if (addStartPosition(editor, x, "coverage")) ++addedCoverage;
         }
 
-        auto start = typeinfo_cast<StartPosObject*>(
-            editor->createObject(START_POS_OBJECT_ID, startPosition, false)
+        const auto difficultyStarts = findDifficultyStarts(editor, endX);
+        int addedDifficulty = 0;
+        for (float x : difficultyStarts) {
+            if (addStartPosition(editor, x, "difficulty")) ++addedDifficulty;
+        }
+
+        log::info(
+            "StartPos Practice: generation finished. Added {} coverage and {} difficulty positions ({} difficulty candidates found).",
+            addedCoverage,
+            addedDifficulty,
+            difficultyStarts.size()
         );
-
-        if (!start) {
-            log::error("StartPos Practice: failed to create the Start Position object.");
-            return;
-        }
-
-        start->setStartPos(startPosition);
-        log::info("StartPos Practice: placed a Start Position at x={:.1f} (50% time/position).", halfwayX);
     }
 }
 
@@ -161,11 +301,11 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
         if (!EditorUI::init(editor)) return false;
 
         // Defer one frame so the editor and its timeline are initialized.
-        this->scheduleOnce(schedule_selector(StartPosPracticeEditorUI::placeStartPosition), 0.f);
+        this->scheduleOnce(schedule_selector(StartPosPracticeEditorUI::generatePositions), 0.f);
         return true;
     }
 
-    void placeStartPosition(float) {
-        addHalfwayStartPosition(m_editorLayer);
+    void generatePositions(float) {
+        generatePracticePositions(m_editorLayer);
     }
 };
