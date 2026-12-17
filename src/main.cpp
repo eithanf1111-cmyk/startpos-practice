@@ -48,25 +48,170 @@ namespace {
         return extent;
     }
 
-    float getPositionForProgress(LevelEditorLayer* editor, float progress, const LevelExtent& extent) {
-        if (!editor || !editor->m_level) return -1.f;
+    float estimateGameplayYFromObjects(LevelEditorLayer* editor, float x) {
+        if (!editor || !editor->m_player1 || !editor->m_objects) return 0.f;
+
+        const float fallbackY = editor->m_player1->getPositionY();
+        constexpr float SAMPLE_RANGE = 360.f;
+
+        struct YSample {
+            float y;
+            float weight;
+            bool routeMarker;
+        };
+        std::vector<YSample> samples;
+        int routeMarkerCount = 0;
+        int hazardCount = 0;
+
+        for (auto object : CCArrayExt<GameObject*>(editor->m_objects)) {
+            if (!object || object->m_objectID == START_POS_OBJECT_ID) continue;
+
+            const float dx = std::abs(object->getPositionX() - x);
+            if (!std::isfinite(dx) || dx > SAMPLE_RANGE) continue;
+
+            const auto type = object->m_objectType;
+            float weight = 0.f;
+            bool routeMarker = false;
+
+            // Rings, pads, and portals are the strongest available clues to
+            // the vertical lane the player is expected to use.
+            if (isInteractive(type)) {
+                weight = 3.f;
+                routeMarker = true;
+            } else if (isTransition(type)) {
+                weight = 2.5f;
+                routeMarker = true;
+            } else if (isHazard(type)) {
+                // Hazards are weaker clues: their Y is an obstacle location,
+                // not necessarily the player's exact center.
+                weight = 0.35f;
+                ++hazardCount;
+            }
+
+            if (weight <= 0.f) continue;
+            if (routeMarker) ++routeMarkerCount;
+
+            const float proximityWeight = 1.f - 0.6f * (dx / SAMPLE_RANGE);
+            const float y = object->getPositionY();
+            if (!std::isfinite(y)) continue;
+            samples.push_back({ y, weight * proximityWeight, routeMarker });
+        }
+
+        if (samples.empty() || (routeMarkerCount == 0 && hazardCount < 3)) {
+            return fallbackY;
+        }
+
+        std::sort(samples.begin(), samples.end(), [](const auto& a, const auto& b) {
+            return a.y < b.y;
+        });
+
+        float totalWeight = 0.f;
+        for (const auto& sample : samples) totalWeight += sample.weight;
+        if (totalWeight <= 0.f) return fallbackY;
+
+        float accumulated = 0.f;
+        float medianY = fallbackY;
+        for (const auto& sample : samples) {
+            accumulated += sample.weight;
+            if (accumulated >= totalWeight * 0.5f) {
+                medianY = sample.y;
+                break;
+            }
+        }
+
+        float clusteredWeight = 0.f;
+        for (const auto& sample : samples) {
+            if (std::abs(sample.y - medianY) <= 75.f) {
+                clusteredWeight += sample.weight;
+            }
+        }
+
+        // If objects are spread across multiple vertical lanes, don't pretend
+        // that their average is a reliable player position.
+        if (clusteredWeight < totalWeight * 0.55f && routeMarkerCount < 2) {
+            return fallbackY;
+        }
+
+        if (std::abs(medianY - fallbackY) < 25.f) return fallbackY;
+        return medianY;
+    }
+
+    CCPoint getGameplayPositionAtX(LevelEditorLayer* editor, float x) {
+        if (!editor || !editor->m_player1 || !std::isfinite(x)) {
+            return { x, 0.f };
+        }
+
+        float y = estimateGameplayYFromObjects(editor, x);
+
+        // Use Geometry Dash's own time/position conversion first. It can
+        // preserve vertical offsets introduced by rotated gameplay. For
+        // ordinary sections it may return y=0, so the object-layout estimate
+        // above remains the fallback.
+        const float time = editor->timeForPos({ x, 0.f }, 0, 0, false, 0);
+        if (std::isfinite(time) && time >= 0.f) {
+            const CCPoint timelinePosition = editor->posForTime(time);
+            if (std::isfinite(timelinePosition.x) &&
+                std::isfinite(timelinePosition.y) &&
+                std::abs(timelinePosition.x - x) <= 180.f &&
+                std::abs(timelinePosition.y) > 1.f) {
+                y = timelinePosition.y;
+            }
+        }
+
+        return { x, y };
+    }
+
+    bool addStartPosition(LevelEditorLayer* editor, const CCPoint& position, const char* label) {
+        if (!editor || !editor->m_player1 || !editor->m_objects) return false;
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+            position.x <= 0.f || hasStartPositionNear(editor, position.x)) {
+            return false;
+        }
+
+        auto start = typeinfo_cast<StartPosObject*>(
+            editor->createObject(START_POS_OBJECT_ID, position, false)
+        );
+        if (!start) {
+            log::error("StartPos Practice: failed to create {} Start Position.", label);
+            return false;
+        }
+
+        start->setStartPos(position);
+        log::info(
+            "StartPos Practice: placed {} Start Position at x={:.1f}, y={:.1f}.",
+            label,
+            position.x,
+            position.y
+        );
+        return true;
+    }
+
+
+    CCPoint getPositionForProgress(LevelEditorLayer* editor, float progress, const LevelExtent& extent) {
+        if (!editor || !editor->m_level) return { -1.f, 0.f };
         progress = std::clamp(progress, 0.f, 1.f);
 
         const int verifiedTicks = editor->m_level->m_timestamp;
         if (verifiedTicks > 0) {
             const float time = static_cast<float>(verifiedTicks) * progress / GAME_TICKS_PER_SECOND;
-            const CCPoint position = editor->posForTime(time);
-            if (std::isfinite(position.x) && position.x > 0.f) return position.x;
+            const CCPoint timelinePosition = editor->posForTime(time);
+            if (std::isfinite(timelinePosition.x) && timelinePosition.x > 0.f) {
+                const CCPoint estimated = getGameplayPositionAtX(editor, timelinePosition.x);
+                const float y = std::abs(timelinePosition.y) > 1.f
+                    ? timelinePosition.y
+                    : estimated.y;
+                return { timelinePosition.x, y };
+            }
         }
 
+        float x = -1.f;
         if (std::isfinite(editor->m_levelLength) && editor->m_levelLength > 0.f) {
-            return editor->m_levelLength * progress;
+            x = editor->m_levelLength * progress;
+        } else if (extent.rightmostObjectX > 0.f) {
+            x = (extent.rightmostObjectX + LEGACY_END_WALL_PADDING) * progress;
         }
 
-        if (extent.rightmostObjectX > 0.f) {
-            return (extent.rightmostObjectX + LEGACY_END_WALL_PADDING) * progress;
-        }
-        return -1.f;
+        return x > 0.f ? getGameplayPositionAtX(editor, x) : CCPoint{ -1.f, 0.f };
     }
 
     bool isHazard(GameObjectType type) {
@@ -239,23 +384,6 @@ namespace {
         return false;
     }
 
-    bool addStartPosition(LevelEditorLayer* editor, float x, const char* label) {
-        if (!editor || !editor->m_player1 || !editor->m_objects) return false;
-        if (!std::isfinite(x) || x <= 0.f || hasStartPositionNear(editor, x)) return false;
-
-        const CCPoint position = { x, editor->m_player1->getPositionY() };
-        auto start = typeinfo_cast<StartPosObject*>(
-            editor->createObject(START_POS_OBJECT_ID, position, false)
-        );
-        if (!start) {
-            log::error("StartPos Practice: failed to create {} Start Position.", label);
-            return false;
-        }
-
-        start->setStartPos(position);
-        log::info("StartPos Practice: placed {} Start Position at x={:.1f}.", label, x);
-        return true;
-    }
 
     void generatePracticePositions(LevelEditorLayer* editor) {
         if (!editor || !editor->m_player1 || !editor->m_objects || !editor->m_level) {
@@ -277,14 +405,16 @@ namespace {
         // Difficulty positions add focused practice before dense/challenging parts.
         int addedCoverage = 0;
         for (float progress : { 0.25f, 0.50f, 0.75f }) {
-            const float x = getPositionForProgress(editor, progress, extent);
-            if (addStartPosition(editor, x, "coverage")) ++addedCoverage;
+            const CCPoint position = getPositionForProgress(editor, progress, extent);
+            if (addStartPosition(editor, position, "coverage")) ++addedCoverage;
         }
 
         const auto difficultyStarts = findDifficultyStarts(editor, endX);
         int addedDifficulty = 0;
         for (float x : difficultyStarts) {
-            if (addStartPosition(editor, x, "difficulty")) ++addedDifficulty;
+            if (addStartPosition(editor, getGameplayPositionAtX(editor, x), "difficulty")) {
+                ++addedDifficulty;
+            }
         }
 
         log::info(
