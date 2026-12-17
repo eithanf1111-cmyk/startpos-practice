@@ -13,9 +13,19 @@ Existing Start Positions are preserved. The mod checks for an existing Start Pos
 
 ## Progress calculation
 
-For levels with a saved 2.2+ verification time, the mod converts 25%, 50%, and 75% of the saved time into X positions using Geometry Dash's native `LevelEditorLayer::posForTime()` function. The timestamp is stored in 240 Hz ticks.
+For levels with a saved 2.2+ verification time, the mod converts 25%, 50%, and 75% of the saved time into positions using Geometry Dash's native `LevelEditorLayer::posForTime()` function. The timestamp is stored in 240 Hz ticks.
 
 For unverified / legacy levels, it uses the game's calculated spatial level length (`m_levelLength`). If that value is not initialized, it falls back to the rightmost object plus an end-wall padding estimate.
+
+## Vertical position estimation
+
+Start Positions now receive an estimated **X and Y** instead of all copying the editor preview player's current Y:
+
+1. For a timeline position, use the Y coordinate returned by the game's native time-to-position conversion when it provides a meaningful vertical offset. For positions chosen by X, the mod also calls the inverse `timeForPos()` mapping and converts that time back to a position.
+2. If the timeline does not provide a vertical offset, inspect gameplay-relevant objects within 360 editor units of the target X. Rings and pads receive the strongest weight, portals receive the next strongest weight, and hazards are weaker clues because their Y is an obstacle location rather than necessarily the player's center.
+3. Use a weighted median Y so a single object far above or below the route does not pull the position away. When the objects do not form a convincing vertical cluster, fall back to the editor preview player's Y.
+
+The generated positions log both X and Y in the Geode console to make testing easier.
 
 ## Difficulty-analysis algorithm
 
@@ -40,7 +50,8 @@ The 25%, 50%, and 75% coverage positions are always considered independently of 
 - This is a first-pass heuristic, not a true simulation of player difficulty. It may miss difficult gameplay that relies on movement, timing, slopes, moving objects, trigger interactions, or unusual physics.
 - Dense object placement does not always mean difficult gameplay; decoration is ignored, but some gameplay objects can still be misleading.
 - The difficulty analysis uses horizontal object positions. In unusual levels with teleportation, reverse movement, or custom trigger-driven movement, the suggested locations may not line up perfectly with perceived progress.
-- The current implementation keeps the editor player's Y coordinate for each generated Start Position.
+- Y is an estimate, not a replay of the player's actual inputs. The mod cannot know the exact jump arc or the chosen flight path in ship, wave, or platformer gameplay from object placement alone. When there are no useful nearby route markers, it falls back to the editor preview player's Y.
+- Levels with teleportation, moving objects, or trigger-driven vertical movement may still need manual adjustment.
 - Suggested positions are added directly to the level. Review them in the editor and remove or move any that are not useful.
 
 ## Build
