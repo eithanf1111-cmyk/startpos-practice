@@ -17,10 +17,25 @@ Generation is manual: opening a level does not change it. The editor has **Load*
 2. Pause the playtest and click **Record** in the pause menu.
 3. Resume playing. The mod samples the player's actual X/Y position as the game updates.
 4. Pause again and click **Stop Rec** to finish and save. Leaving the playtest or completing the level also saves automatically.
-5. The mod writes `recorded-player-path.json` inside the `macros` folder in its Geode mod save directory. The path is also loaded into the current editor session, so after returning to the editor you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
+5. The mod writes `recorded-player-path.json` inside the `macros` folder in its Geode mod save directory. Short recordings are saved too; the file is only useful for placement where it has enough distinct X positions. The pause menu shows the exact saved file path. If a write fails, recording remains active so you can retry **Stop Rec**. The path is also loaded into the current editor session, so after returning to the editor you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
 
-The recording controls are available from the pause menu: **Record** starts a new path and **Stop Rec** saves it. The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. Recording too short a section may not produce a usable path. The path is associated with the level ID and name so it is not applied to a different level by accident.
+The recording controls are available from the pause menu: **Record** starts a new path and **Stop Rec** saves it. The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. The path is associated with the level ID and name so it is not applied to a different level by accident.
 
+
+## Importing ToastyReplay GDR JSON paths
+
+StartPos Practice can read ToastyReplay GDR JSON files when they contain CBS playback anchors. Those anchors store player 1's X/Y state.
+
+1. In ToastyReplay, set **Input Accuracy** to **CBS** before recording.
+2. In the recording-format selector, choose **GDR JSON** (not TTR3 and not binary GDR).
+3. Record the level and save the macro.
+4. In the editor, click **Load** and select the resulting `.gdr.json` file.
+
+**Important:** ToastyReplay only writes these position anchors for non-Vanilla accuracy modes such as CBS. A Vanilla GDR JSON file contains inputs but may not contain a player path, so it will not help this importer. StartPos Practice reads the anchor positions; it does not replay the macro.
+
+The current ToastyReplay release metadata lists Geometry Dash 2.2081 and Geode 5.8.1. This project targets Geometry Dash 2.2091 and Geode 6.1.0, so ToastyReplay compatibility with that newer game build is not confirmed. Its repository is archived, and you should not assume it will install or work on every setup. See the [ToastyReplay repository](https://github.com/ToastexGD/ToastyReplay) and [GDR extension format documentation](https://github.com/GMDPLUTONIC/DGReplayFormat).
+
+Other recorders that only save button press/release events (for example, `.gdm` input macros) do not contain the positions StartPos Practice needs.
 
 ## Progress calculation
 
