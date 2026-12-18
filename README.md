@@ -1,6 +1,6 @@
 # StartPos Practice
 
-A Geode mod for Geometry Dash that adds compact editor-side controls to generate practice Start Positions and import a position-aware macro.
+A Geode mod for Geometry Dash that adds compact editor-side controls to record/import player paths and generate practice Start Positions.
 
 ## What it does
 
@@ -9,7 +9,17 @@ The mod creates two kinds of practice positions when you click **Place SPs** in 
 - **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
 - **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
 
-Generation is manual: opening a level does not change it. The compact **Place** and **Load** controls sit on the right side of the editor. Place generates the positions; Load opens a file picker for a JSON macro. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
+Generation is manual: opening a level does not change it. The compact **Record**, **Load**, and **Place** controls sit on the right side of the editor. Record arms a player-path recording for the next playtest; Load opens a file picker for a JSON macro; Place generates the positions. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
+
+## Recording a player path
+
+1. Open the level in the editor and click **Record**.
+2. Start a playtest. Recording begins automatically when the playtest starts and samples the player's actual X/Y position as the game updates.
+3. Pause the playtest and click **Stop Rec** in the pause menu to finish and save. Leaving the playtest or completing the level also saves automatically.
+4. The mod writes `recorded-player-path.json` to its Geode mod save folder. The path is also loaded into the current editor session, so you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
+
+The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. Recording too short a section may not produce a usable path. The path is associated with the level ID and name so it is not applied to a different level by accident.
+
 
 ## Progress calculation
 
@@ -19,14 +29,14 @@ For unverified / legacy levels, it uses the game's calculated spatial level leng
 
 ## Vertical position estimation
 
-The Y algorithm now uses a recorded player path whenever the imported macro contains usable position samples.
+The Y algorithm now uses a recorded player path whenever the mod's recorder or an imported macro provides usable position samples.
 
-1. Click **Load** and select a JSON macro. The importer checks common position fields such as `xpos/ypos`, `x/y`, or player-specific X/Y fields. It can read samples stored in a top-level path array (such as `positions`, `playerPositions`, or `trajectory`) or in per-input extension data.
+1. Click **Record** and play the level to capture a path directly, or click **Load** and select a JSON macro. The importer checks common position fields such as `xpos/ypos`, `x/y`, or player-specific X/Y fields. It can read samples stored in a top-level path array (such as `positions`, `playerPositions`, or `trajectory`) or in per-input extension data.
 2. When a sample contains a frame but no X coordinate, the frame is converted to editor X using the level's native timeline conversion. The macro's Y values are then interpolated at each suggested Start Position's X coordinate.
 3. Interpolation is limited to nearby samples. Large gaps are not treated as a reliable path, and the importer requires at least three usable samples across a meaningful section of the level.
 4. Where the macro has no usable sample coverage, the previous geometry-based fallback is used: nearby rings, pads, and orbs are preferred; supported hazard rows can indicate a corridor; portals are weaker clues; and the editor preview player's Y is the final fallback.
 
-**Macro format limitation:** standard GDR macros normally store input events (frame, button, player, press/release). Position data is an optional bot-specific extension, not a guaranteed field in every macro. An input-only macro cannot tell this mod the exact Y coordinate of the player, so the importer reports that it has no usable Y path instead of inventing one. The current importer reads JSON macros (for example `.gdr.json`); binary `.gdr` files are not supported yet.
+**Macro format limitation:** standard GDR macros normally store input events (frame, button, player, press/release). Position data is an optional bot-specific extension, not a guaranteed field in every macro. An input-only macro cannot tell this mod the exact Y coordinate of the player, so the importer reports that it has no usable Y path instead of inventing one. The built-in recorder avoids this limitation by recording player X/Y positions itself. The current importer reads JSON macros (for example `.gdr.json`); binary `.gdr` files are not supported yet.
 
 ## Difficulty-analysis algorithm
 
