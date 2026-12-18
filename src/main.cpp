@@ -474,12 +474,39 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorUI::init(editor)) return false;
 
-        // Defer one frame so the editor and its timeline are initialized.
-        this->scheduleOnce(schedule_selector(StartPosPracticeEditorUI::generatePositions), 0.f);
+        // Keep the placer manual: opening a level should never add objects by itself.
+        const auto winSize = CCDirector::sharedDirector()->getWinSize();
+
+        auto buttonSprite = ButtonSprite::create(
+            "Place SPs",
+            "bigFont.fnt",
+            "GJ_button_05.png",
+            0.7f
+        );
+        if (!buttonSprite) {
+            log::error("StartPos Practice: couldn't create the editor button.");
+            return true;
+        }
+
+        auto button = CCMenuItemSpriteExtra::create(
+            buttonSprite,
+            this,
+            menu_selector(StartPosPracticeEditorUI::onPlaceStartPositions)
+        );
+        button->setID("startpos-practice-place-button"_spr);
+
+        auto menu = CCMenu::create();
+        menu->setID("startpos-practice-menu"_spr);
+        menu->addChild(button);
+        menu->setPosition({ winSize.width / 2.f, winSize.height - 85.f });
+        menu->setZOrder(1000);
+        this->addChild(menu, 1000);
+
         return true;
     }
 
-    void generatePositions(float) {
+    void onPlaceStartPositions(CCObject*) {
+        log::info("StartPos Practice: manual Start Position placement requested.");
         generatePracticePositions(m_editorLayer);
     }
 };
