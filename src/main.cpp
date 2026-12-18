@@ -425,7 +425,7 @@ namespace {
                 }
 
                 float framerate = 240.f;
-                auto parsedFramerate = root.get<float>("framerate");
+                auto parsedFramerate = root.template get<float>("framerate");
                 if (parsedFramerate && parsedFramerate.unwrap() > 0.f) {
                     framerate = parsedFramerate.unwrap();
                 }
