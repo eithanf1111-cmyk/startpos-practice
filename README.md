@@ -1,6 +1,6 @@
 # StartPos Practice
 
-A Geode mod for Geometry Dash that adds compact editor-side controls to record/import player paths and generate practice Start Positions.
+A Geode mod for Geometry Dash that records player paths from the pause menu, imports saved macros, and generates practice Start Positions.
 
 ## What it does
 
@@ -9,16 +9,17 @@ The mod creates two kinds of practice positions when you click **Place SPs** in 
 - **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
 - **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
 
-Generation is manual: opening a level does not change it. The compact **Record**, **Load**, and **Place** controls sit on the right side of the editor. Record arms a player-path recording for the next playtest; Load opens a file picker for a JSON macro; Place generates the positions. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
+Generation is manual: opening a level does not change it. The editor has **Load** and **Place** controls arranged horizontally to the left of the right-hand tool column. Load opens a file picker for a JSON macro; Place generates the positions. Recording is controlled from the playtest pause menu, so it no longer takes up space beside the editor tools. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
 
 ## Recording a player path
 
-1. Open the level in the editor and click **Record**.
-2. Start a playtest. Recording begins automatically when the playtest starts and samples the player's actual X/Y position as the game updates.
-3. Pause the playtest and click **Stop Rec** in the pause menu to finish and save. Leaving the playtest or completing the level also saves automatically.
-4. The mod writes `recorded-player-path.json` to its Geode mod save folder. The path is also loaded into the current editor session, so you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
+1. Start a playtest of the level.
+2. Pause the playtest and click **Record** in the pause menu.
+3. Resume playing. The mod samples the player's actual X/Y position as the game updates.
+4. Pause again and click **Stop Rec** to finish and save. Leaving the playtest or completing the level also saves automatically.
+5. The mod writes `recorded-player-path.json` inside the `macros` folder in its Geode mod save directory. The path is also loaded into the current editor session, so after returning to the editor you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
 
-The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. Recording too short a section may not produce a usable path. The path is associated with the level ID and name so it is not applied to a different level by accident.
+The recording controls are available from the pause menu: **Record** starts a new path and **Stop Rec** saves it. The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. Recording too short a section may not produce a usable path. The path is associated with the level ID and name so it is not applied to a different level by accident.
 
 
 ## Progress calculation
