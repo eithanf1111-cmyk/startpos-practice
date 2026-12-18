@@ -903,9 +903,6 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
 
         // Keep the placer manual: opening a level should never add objects by itself.
         // A saved macro stays cached, but its level ID/name are checked before use.
-        // Cancel an armed recording if the user opens another editor instead of playtesting.
-        g_recordArmed = false;
-
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
 
         auto placeSprite = ButtonSprite::create(
