@@ -676,6 +676,85 @@ namespace {
 
 
 
+    void beginPlayerPathRecording(PlayLayer* layer) {
+        if (!layer || !layer->m_level || !layer->m_player1) return;
+        g_recordedTrajectory.clear();
+        g_recordingFrame = 0;
+        g_recordingLevelID = layer->m_level->m_levelID;
+        g_recordingLevelName = layer->m_level->m_levelName;
+        g_isRecording = true;
+        g_recordArmed = false;
+        log::info("StartPos Practice: player path recording started.");
+    }
+
+    void capturePlayerPathFrame(PlayLayer* layer) {
+        if (!g_isRecording || !layer || !layer->m_player1 || !layer->m_level) return;
+        if (layer->m_level->m_levelID != g_recordingLevelID ||
+            layer->m_level->m_levelName != g_recordingLevelName) return;
+
+        const CCPoint position = layer->m_player1->getPosition();
+        if (std::isfinite(position.x) && std::isfinite(position.y) && position.x >= 0.f) {
+            g_recordedTrajectory.push_back({ position.x, position.y });
+        }
+        ++g_recordingFrame;
+    }
+
+    bool stopAndSavePlayerPath(PlayLayer* layer) {
+        if (!g_isRecording) return false;
+        g_isRecording = false;
+        if (g_recordedTrajectory.size() < 3 || !layer || !layer->m_level) {
+            log::warn("StartPos Practice: recording was too short to save a usable path.");
+            return false;
+        }
+
+        std::vector<TrajectorySample> sorted = g_recordedTrajectory;
+        std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+            return a.x < b.x;
+        });
+
+        std::vector<TrajectorySample> merged;
+        for (const auto& sample : sorted) {
+            if (!merged.empty() && std::abs(merged.back().x - sample.x) < 0.01f) {
+                merged.back().y = (merged.back().y + sample.y) * 0.5f;
+            } else {
+                merged.push_back(sample);
+            }
+        }
+
+        if (merged.size() < 3 || merged.back().x - merged.front().x < 150.f) {
+            log::warn("StartPos Practice: recording did not cover enough horizontal distance.");
+            return false;
+        }
+
+        auto path = Mod::get()->getSaveDir() / "recorded-player-path.json";
+        std::ofstream output(path.string(), std::ios::out | std::ios::trunc);
+        if (!output.is_open()) {
+            log::error("StartPos Practice: couldn't open macro output file: {}", path.string());
+            return false;
+        }
+
+        output << "{\n  \"framerate\": 240,\n  \"positions\": [\n";
+        for (size_t i = 0; i < merged.size(); ++i) {
+            const auto& sample = merged[i];
+            output << "    {\"xpos\": " << std::fixed << std::setprecision(3) << sample.x
+                   << ", \"ypos\": " << sample.y << "}";
+            output << (i + 1 < merged.size() ? ",\n" : "\n");
+        }
+        output << "  ]\n}\n";
+        output.close();
+        if (!output) {
+            log::error("StartPos Practice: failed while writing recorded macro.");
+            return false;
+        }
+
+        g_macroTrajectory = std::move(merged);
+        g_macroLevelID = g_recordingLevelID;
+        g_macroLevelName = g_recordingLevelName;
+        log::info("StartPos Practice: saved {} player path samples to {}.",
+            g_macroTrajectory.size(), path.string());
+        return true;
+    }
+
     void generatePracticePositions(LevelEditorLayer* editor) {
         if (!editor || !editor->m_player1 || !editor->m_objects || !editor->m_level) {
             log::warn("StartPos Practice: editor is not ready; skipping generation.");
