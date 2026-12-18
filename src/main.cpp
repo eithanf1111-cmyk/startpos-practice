@@ -399,7 +399,7 @@ namespace {
         if (!editor) return;
 
         geode::utils::file::FilePickOptions options;
-        options.filters.push_back({ "Position-data JSON macro (*.json)", { ".json" } });
+        options.filters.push_back({ "Position JSON / GDR JSON macro (*.json)", { ".json" } });
 
         Ref<LevelEditorLayer> editorRef(editor);
         geode::async::spawn(
@@ -449,9 +449,12 @@ namespace {
                 std::vector<TrajectorySample> samples;
 
                 // Position-aware bots may store a dense path separately.
+                // ToastyReplay GDR JSON stores CBS playback anchors under "anchors";
+                // each anchor has player 1 state in p1.x / p1.y. getMacroNumber
+                // already checks the p1 wrapper, so these become path samples too.
                 for (const auto* key : {
                     "positions", "playerPositions", "player1Positions",
-                    "trajectory", "path"
+                    "trajectory", "path", "anchors", "corrections"
                 }) {
                     collectMacroSamples(root[key], editorRef, framerate, samples);
                 }
