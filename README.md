@@ -1,15 +1,15 @@
 # StartPos Practice
 
-A Geode mod for Geometry Dash that automatically creates a useful set of Start Positions when a level is opened in the editor.
+A Geode mod for Geometry Dash that adds a button to the editor to generate a useful set of Start Positions on demand.
 
 ## What it does
 
-The mod creates two kinds of practice positions:
+The mod creates two kinds of practice positions when you click **Place SPs** in the editor:
 
 - **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
 - **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
 
-Existing Start Positions are preserved. The mod checks for an existing Start Position near each suggestion before creating another one, so reopening the editor does not keep adding duplicates.
+Generation is manual: opening a level does not change it. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
 
 ## Progress calculation
 
