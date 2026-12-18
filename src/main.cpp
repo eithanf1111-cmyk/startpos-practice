@@ -49,7 +49,6 @@ namespace {
     int g_macroLevelID = 0;
     std::string g_macroLevelName;
 
-    bool g_recordArmed = false;
     bool g_isRecording = false;
     int g_recordingLevelID = 0;
     std::string g_recordingLevelName;
@@ -696,7 +695,6 @@ namespace {
         g_recordingLevelID = layer->m_level->m_levelID;
         g_recordingLevelName = layer->m_level->m_levelName;
         g_isRecording = true;
-        g_recordArmed = false;
         log::info("StartPos Practice: player path recording started.");
     }
 
@@ -738,7 +736,13 @@ namespace {
             return false;
         }
 
-        auto path = Mod::get()->getSaveDir() / "recorded-player-path.json";
+        auto macroDirectory = Mod::get()->getSaveDir() / "macros";
+        if (!geode::utils::file::createDirectoryAll(macroDirectory)) {
+            log::error("StartPos Practice: couldn't create the macros save directory: {}",
+                macroDirectory.string());
+            return false;
+        }
+        auto path = macroDirectory / "recorded-player-path.json";
         std::ofstream output(path.string(), std::ios::out | std::ios::trunc);
         if (!output.is_open()) {
             log::error("StartPos Practice: couldn't open macro output file: {}", path.string());
@@ -809,14 +813,6 @@ namespace {
 }
 
 class $modify(StartPosPracticePlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, dontCreateObjects)) return false;
-        if (g_recordArmed) {
-            beginPlayerPathRecording(this);
-        }
-        return true;
-    }
-
     void update(float dt) {
         PlayLayer::update(dt);
         capturePlayerPathFrame(this);
@@ -833,7 +829,6 @@ class $modify(StartPosPracticePlayLayer, PlayLayer) {
         if (g_isRecording && stopAndSavePlayerPath(this)) {
             log::info("StartPos Practice: saved player path when leaving playtest.");
         }
-        g_recordArmed = false;
         PlayLayer::onQuit();
     }
 };
@@ -841,13 +836,15 @@ class $modify(StartPosPracticePlayLayer, PlayLayer) {
 class $modify(StartPosPracticePauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        if (!g_isRecording) return;
 
+        if (!PlayLayer::get()) return;
+
+        const bool recording = g_isRecording;
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
         auto sprite = ButtonSprite::create(
-            "Stop Rec",
+            recording ? "Stop Rec" : "Record",
             "bigFont.fnt",
-            "GJ_button_06.png",
+            recording ? "GJ_button_06.png" : "GJ_button_01.png",
             0.6f
         );
         if (!sprite) return;
@@ -856,24 +853,38 @@ class $modify(StartPosPracticePauseLayer, PauseLayer) {
         auto button = CCMenuItemSpriteExtra::create(
             sprite,
             this,
-            menu_selector(StartPosPracticePauseLayer::onStopRecording)
+            menu_selector(StartPosPracticePauseLayer::onToggleRecording)
         );
-        button->setID("startpos-practice-stop-recording-button"_spr);
+        button->setID("startpos-practice-recording-button"_spr);
 
         auto menu = CCMenu::create();
         menu->setID("startpos-practice-recording-menu"_spr);
         menu->addChild(button);
-        menu->setPosition({ winSize.width - 65.f, winSize.height - 28.f });
+        menu->setPosition({ winSize.width - 90.f, 45.f });
         this->addChild(menu, 1000);
     }
 
-    void onStopRecording(CCObject*) {
+    void onToggleRecording(CCObject* sender) {
         auto layer = PlayLayer::get();
+        if (!layer) return;
+
+        if (!g_isRecording) {
+            beginPlayerPathRecording(layer);
+            if (sender) static_cast<CCNode*>(sender)->setVisible(false);
+            FLAlertLayer::create(
+                "Recording Started",
+                "Resume the playtest to record the player's path. Pause again and press Stop Rec when you are done.",
+                "OK"
+            )->show();
+            return;
+        }
+
         const bool saved = stopAndSavePlayerPath(layer);
+        if (sender) static_cast<CCNode*>(sender)->setVisible(false);
         if (saved) {
             FLAlertLayer::create(
                 "Macro Saved",
-                "The player path was saved in the mod's Geode save folder and is now ready for Place SPs.",
+                "The player path was saved in the mod's macros folder and is now ready for Place SPs.",
                 "OK"
             )->show();
         } else {
@@ -897,12 +908,6 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
 
-        auto recordSprite = ButtonSprite::create(
-            "Record",
-            "bigFont.fnt",
-            "GJ_button_01.png",
-            0.55f
-        );
         auto placeSprite = ButtonSprite::create(
             "Place",
             "bigFont.fnt",
@@ -915,17 +920,10 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
             "GJ_button_05.png",
             0.55f
         );
-        if (!recordSprite || !placeSprite || !loadSprite) {
+        if (!placeSprite || !loadSprite) {
             log::error("StartPos Practice: couldn't create the editor buttons.");
             return true;
         }
-
-        auto recordButton = CCMenuItemSpriteExtra::create(
-            recordSprite,
-            this,
-            menu_selector(StartPosPracticeEditorUI::onRecordMacro)
-        );
-        recordButton->setID("startpos-practice-record-button"_spr);
 
         auto placeButton = CCMenuItemSpriteExtra::create(
             placeSprite,
@@ -943,11 +941,11 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
 
         auto menu = CCMenu::create();
         menu->setID("startpos-practice-menu"_spr);
-        menu->addChild(recordButton);
         menu->addChild(loadButton);
         menu->addChild(placeButton);
-        menu->alignItemsVerticallyWithPadding(3.f);
-        menu->setPosition({ winSize.width - 42.f, winSize.height * 0.5f });
+        menu->alignItemsHorizontallyWithPadding(8.f);
+        // Keep the controls to the left of the editor's right-hand tool buttons.
+        menu->setPosition({ winSize.width - 160.f, winSize.height * 0.5f });
         menu->setZOrder(1000);
         this->addChild(menu, 1000);
 
@@ -964,20 +962,5 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
         importMacroPath(m_editorLayer);
     }
 
-    void onRecordMacro(CCObject*) {
-        if (g_isRecording) {
-            FLAlertLayer::create(
-                "Already Recording",
-                "A playtest recording is already running. Pause the game and use Stop Rec to finish it.",
-                "OK"
-            )->show();
-            return;
-        }
-        g_recordArmed = true;
-        FLAlertLayer::create(
-            "Recording Armed",
-            "Start a playtest to record the player's path. The recording starts when the playtest begins. Pause the game and press Stop Rec to save it, or quit/complete the level to save automatically.",
-            "OK"
-        )->show();
-    }
+
 };
