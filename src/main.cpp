@@ -342,7 +342,9 @@ namespace {
     }
 
     bool getMacroYAtX(LevelEditorLayer* editor, float x, float& y) {
-        if (editor != g_macroEditor || g_macroTrajectory.size() < 2) return false;
+        if (!editor || !editor->m_level || g_macroTrajectory.size() < 2) return false;
+        if (editor->m_level->m_levelID != g_macroLevelID ||
+            editor->m_level->m_levelName != g_macroLevelName) return false;
 
         const auto upper = std::lower_bound(
             g_macroTrajectory.begin(),
@@ -472,7 +474,8 @@ namespace {
                 }
 
                 g_macroTrajectory = std::move(merged);
-                g_macroEditor = editorRef;
+                g_macroLevelID = editorRef->m_level->m_levelID;
+                g_macroLevelName = editorRef->m_level->m_levelName;
                 log::info(
                     "StartPos Practice: imported {} player path samples from macro.",
                     g_macroTrajectory.size()
@@ -803,10 +806,20 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
         // Keep the placer manual: opening a level should never add objects by itself.
         // Reset any previously imported path when a fresh editor is created.
         g_macroTrajectory.clear();
-        g_macroEditor = editor;
+        g_macroLevelID = editor && editor->m_level ? editor->m_level->m_levelID : 0;
+        g_macroLevelName = editor && editor->m_level ? editor->m_level->m_levelName : std::string{};
+        g_recordArmed = false;
+        g_isRecording = false;
+        g_recordedTrajectory.clear();
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
 
+        auto recordSprite = ButtonSprite::create(
+            "Record",
+            "bigFont.fnt",
+            "GJ_button_01.png",
+            0.55f
+        );
         auto placeSprite = ButtonSprite::create(
             "Place",
             "bigFont.fnt",
@@ -819,10 +832,17 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
             "GJ_button_05.png",
             0.55f
         );
-        if (!placeSprite || !loadSprite) {
+        if (!recordSprite || !placeSprite || !loadSprite) {
             log::error("StartPos Practice: couldn't create the editor buttons.");
             return true;
         }
+
+        auto recordButton = CCMenuItemSpriteExtra::create(
+            recordSprite,
+            this,
+            menu_selector(StartPosPracticeEditorUI::onRecordMacro)
+        );
+        recordButton->setID("startpos-practice-record-button"_spr);
 
         auto placeButton = CCMenuItemSpriteExtra::create(
             placeSprite,
@@ -840,8 +860,9 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
 
         auto menu = CCMenu::create();
         menu->setID("startpos-practice-menu"_spr);
-        menu->addChild(placeButton);
+        menu->addChild(recordButton);
         menu->addChild(loadButton);
+        menu->addChild(placeButton);
         menu->alignItemsVerticallyWithPadding(3.f);
         menu->setPosition({ winSize.width - 42.f, winSize.height * 0.5f });
         menu->setZOrder(1000);
@@ -858,5 +879,22 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
     void onLoadMacro(CCObject*) {
         log::info("StartPos Practice: opening macro file picker.");
         importMacroPath(m_editorLayer);
+    }
+
+    void onRecordMacro(CCObject*) {
+        if (g_isRecording) {
+            FLAlertLayer::create(
+                "Already Recording",
+                "A playtest recording is already running. Pause the game and use Stop Rec to finish it.",
+                "OK"
+            )->show();
+            return;
+        }
+        g_recordArmed = true;
+        FLAlertLayer::create(
+            "Recording Armed",
+            "Start a playtest to record the player's path. The recording starts when the playtest begins. Pause the game and press Stop Rec to save it, or quit/complete the level to save automatically.",
+            "OK"
+        )->show();
     }
 };
