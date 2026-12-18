@@ -1,8 +1,12 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
+#include <Geode/utils/async.hpp>
+#include <Geode/utils/file.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <string_view>
 #include <vector>
 
 using namespace geode::prelude;
@@ -28,6 +32,16 @@ namespace {
         float x = 0.f;
         GameObjectType type = GameObjectType::Decoration;
     };
+
+    struct TrajectorySample {
+        float x = 0.f;
+        float y = 0.f;
+    };
+
+    // Samples are scoped to the editor instance that imported them, so a macro
+    // from one level is never silently reused for another level.
+    std::vector<TrajectorySample> g_macroTrajectory;
+    LevelEditorLayer* g_macroEditor = nullptr;
 
     struct WindowScore {
         float startX = 0.f;
@@ -247,10 +261,243 @@ namespace {
     }
 
 
+
+    bool getMacroNumber(
+        const matjson::Value& record,
+        std::initializer_list<std::string_view> keys,
+        float& output
+    ) {
+        for (const auto key : keys) {
+            auto number = record.get<float>(key);
+            if (number && std::isfinite(number.unwrap())) {
+                output = number.unwrap();
+                return true;
+            }
+        }
+
+        // Bots commonly store extra position data in a nested extension or
+        // player object. Accept the common wrappers without assuming one bot.
+        for (const auto* nestedKey : {
+            "extensions", "extension", "position", "pos",
+            "player", "player1", "p1"
+        }) {
+            const auto& nested = record[nestedKey];
+            if (!nested.isObject()) continue;
+
+            for (const auto key : keys) {
+                auto number = nested.get<float>(key);
+                if (number && std::isfinite(number.unwrap())) {
+                    output = number.unwrap();
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    void collectMacroSamples(
+        const matjson::Value& records,
+        LevelEditorLayer* editor,
+        float framerate,
+        std::vector<TrajectorySample>& samples
+    ) {
+        auto array = records.asArray();
+        if (!array) return;
+
+        for (const auto& record : array.unwrap()) {
+            if (!record.isObject()) continue;
+
+            float y = 0.f;
+            if (!getMacroNumber(
+                record,
+                { "ypos", "y", "playerY", "player1Y", "p1y" },
+                y
+            )) {
+                continue;
+            }
+
+            float x = 0.f;
+            if (!getMacroNumber(
+                record,
+                { "xpos", "x", "playerX", "player1X", "p1x" },
+                x
+            )) {
+                // Standard GDR inputs are frame-based. Convert a frame to the
+                // editor's timeline X when the macro only records a frame.
+                float frame = 0.f;
+                if (!getMacroNumber(record, { "frame", "f" }, frame) ||
+                    !editor || framerate <= 0.f) {
+                    continue;
+                }
+
+                const CCPoint timelinePosition = editor->posForTime(frame / framerate);
+                x = timelinePosition.x;
+            }
+
+            if (std::isfinite(x) && std::isfinite(y) && x >= 0.f) {
+                samples.push_back({ x, y });
+            }
+        }
+    }
+
+    bool getMacroYAtX(LevelEditorLayer* editor, float x, float& y) {
+        if (editor != g_macroEditor || g_macroTrajectory.size() < 2) return false;
+
+        const auto upper = std::lower_bound(
+            g_macroTrajectory.begin(),
+            g_macroTrajectory.end(),
+            x,
+            [](const TrajectorySample& sample, float targetX) {
+                return sample.x < targetX;
+            }
+        );
+
+        constexpr float MAX_EXTRAPOLATION = 180.f;
+        constexpr float MAX_INTERPOLATION_GAP = 600.f;
+
+        if (upper == g_macroTrajectory.begin()) {
+            if (std::abs(upper->x - x) > MAX_EXTRAPOLATION) return false;
+            y = upper->y;
+            return true;
+        }
+
+        if (upper == g_macroTrajectory.end()) {
+            const auto& last = g_macroTrajectory.back();
+            if (std::abs(last.x - x) > MAX_EXTRAPOLATION) return false;
+            y = last.y;
+            return true;
+        }
+
+        const auto& after = *upper;
+        const auto& before = *(upper - 1);
+        const float gap = after.x - before.x;
+        if (gap <= 0.f || gap > MAX_INTERPOLATION_GAP) return false;
+
+        const float t = std::clamp((x - before.x) / gap, 0.f, 1.f);
+        y = before.y + (after.y - before.y) * t;
+        return std::isfinite(y);
+    }
+
+    void importMacroPath(LevelEditorLayer* editor) {
+        if (!editor) return;
+
+        geode::utils::file::FilePickOptions options;
+        options.filters.push_back({ "GDR JSON macro (*.json)", { ".json" } });
+
+        Ref<LevelEditorLayer> editorRef(editor);
+        geode::async::spawn(
+            geode::utils::file::pick(
+                geode::utils::file::PickMode::OpenFile,
+                std::move(options)
+            ),
+            [editorRef](geode::Result<std::optional<std::filesystem::path>> result) mutable {
+                if (!result) {
+                    FLAlertLayer::create(
+                        "Macro Import",
+                        "The file picker could not open a macro.",
+                        "OK"
+                    )->show();
+                    return;
+                }
+
+                auto selectedPath = result.unwrap();
+                if (!selectedPath) return;
+
+                auto jsonResult = geode::utils::file::readJson(*selectedPath);
+                if (!jsonResult) {
+                    FLAlertLayer::create(
+                        "Macro Import",
+                        "Couldn't read that file as JSON. Select a GDR JSON macro file (.gdr.json).",
+                        "OK"
+                    )->show();
+                    return;
+                }
+
+                const auto& root = jsonResult.unwrap();
+                if (!root.isObject() || !editorRef) {
+                    FLAlertLayer::create(
+                        "Macro Import",
+                        "That file does not look like a supported macro.",
+                        "OK"
+                    )->show();
+                    return;
+                }
+
+                float framerate = 240.f;
+                auto parsedFramerate = root.get<float>("framerate");
+                if (parsedFramerate && parsedFramerate.unwrap() > 0.f) {
+                    framerate = parsedFramerate.unwrap();
+                }
+
+                std::vector<TrajectorySample> samples;
+
+                // Position-aware bots may store a dense path separately.
+                for (const auto* key : {
+                    "positions", "playerPositions", "player1Positions",
+                    "trajectory", "path"
+                }) {
+                    collectMacroSamples(root[key], editorRef, framerate, samples);
+                }
+
+                // Also accept per-input position extensions. If the bot only
+                // saved button/frame inputs, this array will contain no Y data.
+                collectMacroSamples(root["inputs"], editorRef, framerate, samples);
+
+                std::sort(samples.begin(), samples.end(), [](const auto& a, const auto& b) {
+                    return a.x < b.x;
+                });
+
+                // Merge duplicate X samples (for example press and release on
+                // the same frame) so interpolation has strictly increasing X.
+                std::vector<TrajectorySample> merged;
+                for (const auto& sample : samples) {
+                    if (!merged.empty() && std::abs(merged.back().x - sample.x) < 0.01f) {
+                        merged.back().y = (merged.back().y + sample.y) * 0.5f;
+                    } else {
+                        merged.push_back(sample);
+                    }
+                }
+
+                if (merged.size() < 3 ||
+                    merged.back().x - merged.front().x < 150.f) {
+                    g_macroTrajectory.clear();
+                    g_macroEditor = nullptr;
+                    FLAlertLayer::create(
+                        "Macro Has No Usable Y Path",
+                        "This macro doesn't contain enough player Y-position samples. Most GDR macros only store button inputs and frame numbers. To use this feature, the macro must include player position data (for example, per-frame x/y extensions).",
+                        "OK"
+                    )->show();
+                    return;
+                }
+
+                g_macroTrajectory = std::move(merged);
+                g_macroEditor = editorRef;
+                log::info(
+                    "StartPos Practice: imported {} player path samples from macro.",
+                    g_macroTrajectory.size()
+                );
+                FLAlertLayer::create(
+                    "Macro Imported",
+                    fmt::format(
+                        "Loaded {} player-position samples. New Start Positions will use the recorded path's Y values where the macro has coverage.",
+                        g_macroTrajectory.size()
+                    ).c_str(),
+                    "OK"
+                )->show();
+            }
+        );
+    }
+
     float estimateGameplayYFromObjects(LevelEditorLayer* editor, float x) {
         if (!editor || !editor->m_player1 || !editor->m_objects || !std::isfinite(x)) {
             return 0.f;
         }
+
+        // A recorded player path is the strongest source: it shows where the
+        // player actually travelled rather than guessing from object layout.
+        float macroY = 0.f;
+        if (getMacroYAtX(editor, x, macroY)) return macroY;
 
         const float fallbackY = editor->m_player1->getPositionY();
         constexpr float SAMPLE_RANGE = 540.f;
@@ -475,30 +722,49 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
         if (!EditorUI::init(editor)) return false;
 
         // Keep the placer manual: opening a level should never add objects by itself.
+        // Reset any previously imported path when a fresh editor is created.
+        g_macroTrajectory.clear();
+        g_macroEditor = editor;
+
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
 
-        auto buttonSprite = ButtonSprite::create(
-            "Place SPs",
+        auto placeSprite = ButtonSprite::create(
+            "Place",
             "bigFont.fnt",
             "GJ_button_05.png",
-            0.7f
+            0.55f
         );
-        if (!buttonSprite) {
-            log::error("StartPos Practice: couldn't create the editor button.");
+        auto loadSprite = ButtonSprite::create(
+            "Load",
+            "bigFont.fnt",
+            "GJ_button_05.png",
+            0.55f
+        );
+        if (!placeSprite || !loadSprite) {
+            log::error("StartPos Practice: couldn't create the editor buttons.");
             return true;
         }
 
-        auto button = CCMenuItemSpriteExtra::create(
-            buttonSprite,
+        auto placeButton = CCMenuItemSpriteExtra::create(
+            placeSprite,
             this,
             menu_selector(StartPosPracticeEditorUI::onPlaceStartPositions)
         );
-        button->setID("startpos-practice-place-button"_spr);
+        placeButton->setID("startpos-practice-place-button"_spr);
+
+        auto loadButton = CCMenuItemSpriteExtra::create(
+            loadSprite,
+            this,
+            menu_selector(StartPosPracticeEditorUI::onLoadMacro)
+        );
+        loadButton->setID("startpos-practice-load-macro-button"_spr);
 
         auto menu = CCMenu::create();
         menu->setID("startpos-practice-menu"_spr);
-        menu->addChild(button);
-        menu->setPosition({ winSize.width / 2.f, winSize.height - 85.f });
+        menu->addChild(placeButton);
+        menu->addChild(loadButton);
+        menu->alignItemsVerticallyWithPadding(3.f);
+        menu->setPosition({ winSize.width - 42.f, winSize.height * 0.5f });
         menu->setZOrder(1000);
         this->addChild(menu, 1000);
 
@@ -508,5 +774,10 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
     void onPlaceStartPositions(CCObject*) {
         log::info("StartPos Practice: manual Start Position placement requested.");
         generatePracticePositions(m_editorLayer);
+    }
+
+    void onLoadMacro(CCObject*) {
+        log::info("StartPos Practice: opening macro file picker.");
+        importMacroPath(m_editorLayer);
     }
 };
