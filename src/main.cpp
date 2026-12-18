@@ -55,6 +55,7 @@ namespace {
     std::string g_recordingLevelName;
     std::vector<TrajectorySample> g_recordedTrajectory;
     std::string g_lastSavedMacroPath;
+    std::string g_lastSaveError;
 
     struct WindowScore {
         float startX = 0.f;
@@ -711,18 +712,22 @@ namespace {
     }
 
     bool stopAndSavePlayerPath(PlayLayer* layer) {
+        g_lastSaveError.clear();
         if (!g_isRecording) return false;
         if (!layer || !layer->m_level) {
+            g_lastSaveError = "No active play layer was found. The recording is still active; pause again and retry Stop Rec.";
             log::error("StartPos Practice: no active play layer; the recording remains active so it can be saved later.");
             return false;
         }
         if (layer->m_level->m_levelID != g_recordingLevelID ||
             layer->m_level->m_levelName != g_recordingLevelName) {
+            g_lastSaveError = "The active level changed during recording. The recording is still active, but it cannot be saved to a different level.";
             log::error("StartPos Practice: the active level no longer matches the recorded level; refusing to save against the wrong level.");
             return false;
         }
         if (g_recordedTrajectory.empty()) {
             g_isRecording = false;
+            g_lastSaveError = "No player-position samples were captured. Start recording, resume the game, and play for a little while before stopping.";
             log::warn("StartPos Practice: no player-position samples were captured.");
             return false;
         }
@@ -746,6 +751,7 @@ namespace {
         auto macroDirectory = Mod::get()->getSaveDir() / "macros";
         auto directoryResult = geode::utils::file::createDirectoryAll(macroDirectory);
         if (!directoryResult) {
+            g_lastSaveError = fmt::format("Could not create the macros folder: {}", macroDirectory.string());
             log::error("StartPos Practice: couldn't create the macros save directory: {}",
                 macroDirectory.string());
             return false;
@@ -770,12 +776,15 @@ namespace {
         // so the user can pause again and retry.
         auto writeResult = geode::utils::file::writeStringSafe(path, json.str());
         if (!writeResult) {
+            g_lastSaveError = fmt::format("Could not write the macro file to: {}", path.string());
             log::error("StartPos Practice: safe write failed for macro file: {}",
                 path.string());
             return false;
         }
 
+        const size_t rawSampleCount = g_recordedTrajectory.size();
         g_macroTrajectory = std::move(merged);
+        g_recordedTrajectory.clear();
         g_macroLevelID = g_recordingLevelID;
         g_macroLevelName = g_recordingLevelName;
         g_lastSavedMacroPath = path.string();
@@ -787,7 +796,7 @@ namespace {
         log::info(
             "StartPos Practice: saved {} unique player-position samples ({} raw samples, {:.1f} X units) to {}.",
             g_macroTrajectory.size(),
-            g_recordedTrajectory.size(),
+            rawSampleCount,
             horizontalCoverage,
             path.string()
         );
@@ -907,14 +916,20 @@ class $modify(StartPosPracticePauseLayer, PauseLayer) {
         if (saved) {
             FLAlertLayer::create(
                 "Macro Saved",
-                fmt::format("Saved {} unique position samples to:\n{}\n\nThe path is loaded and ready for Place SPs.",
-                    g_macroTrajectory.size(), g_lastSavedMacroPath).c_str(),
+                (g_macroTrajectory.size() >= 2
+                    ? fmt::format("Saved {} unique position samples to:\n{}\n\nThe path is loaded and ready for Place SPs.",
+                        g_macroTrajectory.size(), g_lastSavedMacroPath).c_str()
+                    : fmt::format("The macro file was saved to:\n{}\n\nOnly one distinct X position was captured, so this path is saved but cannot yet guide Start Position placement. Record while moving through more of the level.",
+                        g_lastSavedMacroPath).c_str()),
                 "OK"
             )->show();
         } else {
+            const std::string message = g_lastSaveError.empty()
+                ? "The recording could not be saved. If the file write failed, the recording is still active; pause again and press Stop Rec to retry."
+                : g_lastSaveError;
             FLAlertLayer::create(
                 "Recording Not Saved",
-                "The recording was too short or could not be written. Try recording a longer playtest.",
+                message.c_str(),
                 "OK"
             )->show();
         }
