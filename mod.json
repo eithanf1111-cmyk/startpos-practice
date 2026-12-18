@@ -8,7 +8,7 @@
   },
   "id": "eithanf1111.startpos-practice",
   "name": "StartPos Practice",
-  "version": "v1.4.0",
+  "version": "v1.5.0",
   "developer": "eithanf1111",
-  "description": "Adds a manual editor button to generate coverage and difficulty-based practice Start Positions."
+  "description": "Adds compact editor controls and optional macro-position-based Y estimation for practice Start Positions."
 }
