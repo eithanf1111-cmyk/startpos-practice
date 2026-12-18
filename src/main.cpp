@@ -41,6 +41,14 @@ namespace {
     // Samples are scoped to the editor instance that imported them, so a macro
     // from one level is never silently reused for another level.
     std::vector<TrajectorySample> g_macroTrajectory;
+    int g_macroLevelID = 0;
+    std::string g_macroLevelName;
+
+    bool g_recordArmed = false;
+    bool g_isRecording = false;
+    int g_recordingLevelID = 0;
+    std::string g_recordingLevelName;
+    std::vector<TrajectorySample> g_recordedTrajectory;
 
     struct WindowScore {
         float startX = 0.f;
@@ -680,7 +688,6 @@ namespace {
     void beginPlayerPathRecording(PlayLayer* layer) {
         if (!layer || !layer->m_level || !layer->m_player1) return;
         g_recordedTrajectory.clear();
-        g_recordingFrame = 0;
         g_recordingLevelID = layer->m_level->m_levelID;
         g_recordingLevelName = layer->m_level->m_levelName;
         g_isRecording = true;
@@ -697,7 +704,6 @@ namespace {
         if (std::isfinite(position.x) && std::isfinite(position.y) && position.x >= 0.f) {
             g_recordedTrajectory.push_back({ position.x, position.y });
         }
-        ++g_recordingFrame;
     }
 
     bool stopAndSavePlayerPath(PlayLayer* layer) {
