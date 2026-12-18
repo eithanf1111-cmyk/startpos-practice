@@ -1,6 +1,6 @@
 # StartPos Practice
 
-A Geode mod for Geometry Dash that adds a button to the editor to generate a useful set of Start Positions on demand.
+A Geode mod for Geometry Dash that adds compact editor-side controls to generate practice Start Positions and import a position-aware macro.
 
 ## What it does
 
@@ -9,7 +9,7 @@ The mod creates two kinds of practice positions when you click **Place SPs** in 
 - **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
 - **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
 
-Generation is manual: opening a level does not change it. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
+Generation is manual: opening a level does not change it. The compact **Place** and **Load** controls sit on the right side of the editor. Place generates the positions; Load opens a file picker for a JSON macro. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
 
 ## Progress calculation
 
@@ -19,14 +19,14 @@ For unverified / legacy levels, it uses the game's calculated spatial level leng
 
 ## Vertical position estimation
 
-Every generated Start Position receives an estimated **X and Y**. The mod does not copy one fixed Y value to every position.
+The Y algorithm now uses a recorded player path whenever the imported macro contains usable position samples.
 
-1. The game's timeline conversion is used only to find the X coordinate for verified-level coverage positions. Its Y value is not treated as the player's Y, because it is not a simulation of the player's movement or inputs.
-2. The mod first looks for rings, pads, and orbs within 360 editor units of the target X (including gravity and spider variants). These are the strongest clues to where the player is expected to travel. The closest marker is preferred, with nearby markers at a similar height blended together.
-3. If there is no nearby route marker, it examines hazard positions within 540 editor units. It only infers a playable corridor when it finds two separated vertical hazard rows, each supported by multiple objects, with similar strength; it then uses the midpoint between them. A single row of spikes is not enough evidence to identify the player's lane.
-4. Nearby portals are used as a weaker clue when route markers and a two-row hazard corridor are unavailable. If there still is not enough evidence, it falls back to the editor preview player's Y instead of making an unsupported guess.
+1. Click **Load** and select a JSON macro. The importer checks common position fields such as `xpos/ypos`, `x/y`, or player-specific X/Y fields. It can read samples stored in a top-level path array (such as `positions`, `playerPositions`, or `trajectory`) or in per-input extension data.
+2. When a sample contains a frame but no X coordinate, the frame is converted to editor X using the level's native timeline conversion. The macro's Y values are then interpolated at each suggested Start Position's X coordinate.
+3. Interpolation is limited to nearby samples. Large gaps are not treated as a reliable path, and the importer requires at least three usable samples across a meaningful section of the level.
+4. Where the macro has no usable sample coverage, the previous geometry-based fallback is used: nearby rings, pads, and orbs are preferred; supported hazard rows can indicate a corridor; portals are weaker clues; and the editor preview player's Y is the final fallback.
 
-The generated positions log both X and Y in the Geode console to make testing easier.
+**Macro format limitation:** standard GDR macros normally store input events (frame, button, player, press/release). Position data is an optional bot-specific extension, not a guaranteed field in every macro. An input-only macro cannot tell this mod the exact Y coordinate of the player, so the importer reports that it has no usable Y path instead of inventing one. The current importer reads JSON macros (for example `.gdr.json`); binary `.gdr` files are not supported yet.
 
 ## Difficulty-analysis algorithm
 
@@ -51,7 +51,7 @@ The 25%, 50%, and 75% coverage positions are always considered independently of 
 - This is a first-pass heuristic, not a true simulation of player difficulty. It may miss difficult gameplay that relies on movement, timing, slopes, moving objects, trigger interactions, or unusual physics.
 - Dense object placement does not always mean difficult gameplay; decoration is ignored, but some gameplay objects can still be misleading.
 - The difficulty analysis uses horizontal object positions. In unusual levels with teleportation, reverse movement, or custom trigger-driven movement, the suggested locations may not line up perfectly with perceived progress.
-- Y is an estimate, not a replay of the player's actual inputs. The mod cannot know the exact jump arc or chosen flight path in ship, wave, or platformer gameplay from object placement alone. In those cases, the nearby object layout is only a best-effort guide.
+- A macro only improves Y placement when it includes player-position samples. Most input-only macros cannot reveal the player's actual jump arc or flight path. In that case, the geometry-based fallback remains an estimate, not a simulation.
 - Levels with teleportation, moving objects, or trigger-driven vertical movement may still need manual adjustment.
 - Suggested positions are added directly to the level. Review them in the editor and remove or move any that are not useful.
 
