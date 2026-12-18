@@ -799,6 +799,84 @@ namespace {
     }
 }
 
+class $modify(StartPosPracticePlayLayer, PlayLayer) {
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        if (g_recordArmed) {
+            beginPlayerPathRecording(this);
+        }
+        return true;
+    }
+
+    void update(float dt) {
+        PlayLayer::update(dt);
+        capturePlayerPathFrame(this);
+    }
+
+    void levelComplete() {
+        if (g_isRecording && stopAndSavePlayerPath(this)) {
+            log::info("StartPos Practice: saved player path on level completion.");
+        }
+        PlayLayer::levelComplete();
+    }
+
+    void onQuit() {
+        if (g_isRecording && stopAndSavePlayerPath(this)) {
+            log::info("StartPos Practice: saved player path when leaving playtest.");
+        }
+        g_recordArmed = false;
+        PlayLayer::onQuit();
+    }
+};
+
+class $modify(StartPosPracticePauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        if (!g_isRecording) return;
+
+        const auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto sprite = ButtonSprite::create(
+            "Stop Rec",
+            "bigFont.fnt",
+            "GJ_button_06.png",
+            0.6f
+        );
+        if (!sprite) return;
+        sprite->setScale(0.45f);
+
+        auto button = CCMenuItemSpriteExtra::create(
+            sprite,
+            this,
+            menu_selector(StartPosPracticePauseLayer::onStopRecording)
+        );
+        button->setID("startpos-practice-stop-recording-button"_spr);
+
+        auto menu = CCMenu::create();
+        menu->setID("startpos-practice-recording-menu"_spr);
+        menu->addChild(button);
+        menu->setPosition({ winSize.width - 65.f, winSize.height - 28.f });
+        this->addChild(menu, 1000);
+    }
+
+    void onStopRecording(CCObject*) {
+        auto layer = PlayLayer::get();
+        const bool saved = stopAndSavePlayerPath(layer);
+        if (saved) {
+            FLAlertLayer::create(
+                "Macro Saved",
+                "The player path was saved in the mod's Geode save folder and is now ready for Place SPs.",
+                "OK"
+            )->show();
+        } else {
+            FLAlertLayer::create(
+                "Recording Not Saved",
+                "The recording was too short or could not be written. Try recording a longer playtest.",
+                "OK"
+            )->show();
+        }
+    }
+};
+
 class $modify(StartPosPracticeEditorUI, EditorUI) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorUI::init(editor)) return false;
