@@ -391,7 +391,7 @@ namespace {
                 geode::utils::file::PickMode::OpenFile,
                 std::move(options)
             ),
-            [editorRef](geode::Result<std::optional<std::filesystem::path>> result) mutable {
+            [editorRef](auto result) mutable {
                 if (!result) {
                     FLAlertLayer::create(
                         "Macro Import",
