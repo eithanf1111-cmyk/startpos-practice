@@ -41,7 +41,6 @@ namespace {
     // Samples are scoped to the editor instance that imported them, so a macro
     // from one level is never silently reused for another level.
     std::vector<TrajectorySample> g_macroTrajectory;
-    LevelEditorLayer* g_macroEditor = nullptr;
 
     struct WindowScore {
         float startX = 0.f;
@@ -464,7 +463,6 @@ namespace {
                 if (merged.size() < 3 ||
                     merged.back().x - merged.front().x < 150.f) {
                     g_macroTrajectory.clear();
-                    g_macroEditor = nullptr;
                     FLAlertLayer::create(
                         "Macro Has No Usable Y Path",
                         "This macro doesn't contain enough player Y-position samples. Most GDR macros only store button inputs and frame numbers. To use this feature, the macro must include player position data (for example, per-frame x/y extensions).",
@@ -882,13 +880,9 @@ class $modify(StartPosPracticeEditorUI, EditorUI) {
         if (!EditorUI::init(editor)) return false;
 
         // Keep the placer manual: opening a level should never add objects by itself.
-        // Reset any previously imported path when a fresh editor is created.
-        g_macroTrajectory.clear();
-        g_macroLevelID = editor && editor->m_level ? editor->m_level->m_levelID : 0;
-        g_macroLevelName = editor && editor->m_level ? editor->m_level->m_levelName : std::string{};
+        // A saved macro stays cached, but its level ID/name are checked before use.
+        // Cancel an armed recording if the user opens another editor instead of playtesting.
         g_recordArmed = false;
-        g_isRecording = false;
-        g_recordedTrajectory.clear();
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
 
