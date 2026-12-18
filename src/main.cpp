@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <string>
+#include <sstream>
 #include <initializer_list>
 #include <string_view>
 #include <vector>
@@ -53,6 +54,7 @@ namespace {
     int g_recordingLevelID = 0;
     std::string g_recordingLevelName;
     std::vector<TrajectorySample> g_recordedTrajectory;
+    std::string g_lastSavedMacroPath;
 
     struct WindowScore {
         float startX = 0.f;
@@ -396,7 +398,7 @@ namespace {
         if (!editor) return;
 
         geode::utils::file::FilePickOptions options;
-        options.filters.push_back({ "GDR JSON macro (*.json)", { ".json" } });
+        options.filters.push_back({ "Position-data JSON macro (*.json)", { ".json" } });
 
         Ref<LevelEditorLayer> editorRef(editor);
         geode::async::spawn(
@@ -472,12 +474,11 @@ namespace {
                     }
                 }
 
-                if (merged.size() < 3 ||
-                    merged.back().x - merged.front().x < 150.f) {
+                if (merged.size() < 2) {
                     g_macroTrajectory.clear();
                     FLAlertLayer::create(
                         "Macro Has No Usable Y Path",
-                        "This macro doesn't contain enough player Y-position samples. Most GDR macros only store button inputs and frame numbers. To use this feature, the macro must include player position data (for example, per-frame x/y extensions).",
+                        "This file doesn't contain at least two distinct player X/Y positions. Input-only replay macros cannot provide the player's path unless they include position extensions.",
                         "OK"
                     )->show();
                     return;
@@ -711,12 +712,23 @@ namespace {
 
     bool stopAndSavePlayerPath(PlayLayer* layer) {
         if (!g_isRecording) return false;
-        g_isRecording = false;
-        if (g_recordedTrajectory.size() < 3 || !layer || !layer->m_level) {
-            log::warn("StartPos Practice: recording was too short to save a usable path.");
+        if (!layer || !layer->m_level) {
+            log::error("StartPos Practice: no active play layer; the recording remains active so it can be saved later.");
+            return false;
+        }
+        if (layer->m_level->m_levelID != g_recordingLevelID ||
+            layer->m_level->m_levelName != g_recordingLevelName) {
+            log::error("StartPos Practice: the active level no longer matches the recorded level; refusing to save against the wrong level.");
+            return false;
+        }
+        if (g_recordedTrajectory.empty()) {
+            g_isRecording = false;
+            log::warn("StartPos Practice: no player-position samples were captured.");
             return false;
         }
 
+        // Sort by X so the samples can be interpolated by horizontal position.
+        // Do not reject short recordings: saving a partial path is still useful.
         std::vector<TrajectorySample> sorted = g_recordedTrajectory;
         std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
             return a.x < b.x;
@@ -731,43 +743,54 @@ namespace {
             }
         }
 
-        if (merged.size() < 3 || merged.back().x - merged.front().x < 150.f) {
-            log::warn("StartPos Practice: recording did not cover enough horizontal distance.");
-            return false;
-        }
-
         auto macroDirectory = Mod::get()->getSaveDir() / "macros";
-        if (!geode::utils::file::createDirectoryAll(macroDirectory)) {
+        auto directoryResult = geode::utils::file::createDirectoryAll(macroDirectory);
+        if (!directoryResult) {
             log::error("StartPos Practice: couldn't create the macros save directory: {}",
                 macroDirectory.string());
             return false;
         }
-        auto path = macroDirectory / "recorded-player-path.json";
-        std::ofstream output(path.string(), std::ios::out | std::ios::trunc);
-        if (!output.is_open()) {
-            log::error("StartPos Practice: couldn't open macro output file: {}", path.string());
-            return false;
-        }
 
-        output << "{\n  \"framerate\": 240,\n  \"positions\": [\n";
+        auto path = macroDirectory / "recorded-player-path.json";
+        std::ostringstream json;
+        json << "{\n  \"format\": \"startpos-practice-path-v1\","
+             << "\n  \"framerate\": 240,"
+             << "\n  \"levelID\": " << g_recordingLevelID << ","
+             << "\n  \"positions\": [\n";
         for (size_t i = 0; i < merged.size(); ++i) {
             const auto& sample = merged[i];
-            output << "    {\"xpos\": " << std::fixed << std::setprecision(3) << sample.x
-                   << ", \"ypos\": " << sample.y << "}";
-            output << (i + 1 < merged.size() ? ",\n" : "\n");
+            json << "    {\"xpos\": " << std::fixed << std::setprecision(3) << sample.x
+                 << ", \"ypos\": " << sample.y << "}";
+            json << (i + 1 < merged.size() ? ",\n" : "\n");
         }
-        output << "  ]\n}\n";
-        output.close();
-        if (!output) {
-            log::error("StartPos Practice: failed while writing recorded macro.");
+        json << "  ]\n}\n";
+
+        // Use Geode's safe writer so a failed/partial filesystem write does not
+        // leave a truncated macro behind. Keep recording enabled on write failure
+        // so the user can pause again and retry.
+        auto writeResult = geode::utils::file::writeStringSafe(path, json.str());
+        if (!writeResult) {
+            log::error("StartPos Practice: safe write failed for macro file: {}",
+                path.string());
             return false;
         }
 
         g_macroTrajectory = std::move(merged);
         g_macroLevelID = g_recordingLevelID;
         g_macroLevelName = g_recordingLevelName;
-        log::info("StartPos Practice: saved {} player path samples to {}.",
-            g_macroTrajectory.size(), path.string());
+        g_lastSavedMacroPath = path.string();
+        g_isRecording = false;
+
+        const float horizontalCoverage = g_macroTrajectory.size() > 1
+            ? g_macroTrajectory.back().x - g_macroTrajectory.front().x
+            : 0.f;
+        log::info(
+            "StartPos Practice: saved {} unique player-position samples ({} raw samples, {:.1f} X units) to {}.",
+            g_macroTrajectory.size(),
+            g_recordedTrajectory.size(),
+            horizontalCoverage,
+            path.string()
+        );
         return true;
     }
 
@@ -884,7 +907,8 @@ class $modify(StartPosPracticePauseLayer, PauseLayer) {
         if (saved) {
             FLAlertLayer::create(
                 "Macro Saved",
-                "The player path was saved in the mod's macros folder and is now ready for Place SPs.",
+                fmt::format("Saved {} unique position samples to:\n{}\n\nThe path is loaded and ready for Place SPs.",
+                    g_macroTrajectory.size(), g_lastSavedMacroPath).c_str(),
                 "OK"
             )->show();
         } else {
