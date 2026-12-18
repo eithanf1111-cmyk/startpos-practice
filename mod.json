@@ -8,7 +8,7 @@
   },
   "id": "eithanf1111.startpos-practice",
   "name": "StartPos Practice",
-  "version": "v1.3.0",
+  "version": "v1.4.0",
   "developer": "eithanf1111",
-  "description": "Automatically generates coverage and difficulty-based practice Start Positions with route-aware vertical estimates."
+  "description": "Adds a manual editor button to generate coverage and difficulty-based practice Start Positions."
 }
