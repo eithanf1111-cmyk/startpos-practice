@@ -195,14 +195,115 @@ namespace {
             : -1.f;
     }
 
+    struct TimedAnalysisObject {
+        float x = 0.f;
+        float time = 0.f;
+        GameObjectType type = GameObjectType::Decoration;
+    };
+
+    struct TimedSectionBoundary {
+        float time = 0.f;
+        float x = 0.f;
+    };
+
+    float getTimeAtX(
+        LevelEditorLayer* editor,
+        float x,
+        float totalDuration,
+        float endX,
+        bool hasVerifiedTime
+    ) {
+        if (!std::isfinite(x) || totalDuration <= 0.f || endX <= 0.f) return -1.f;
+
+        // For verified levels, invert Geometry Dash's own timeline mapping.
+        // This accounts for speed changes instead of assuming X is linear in time.
+        if (hasVerifiedTime && editor) {
+            const float firstX = editor->posForTime(0.f).x;
+            const float lastX = editor->posForTime(totalDuration).x;
+            if (std::isfinite(firstX) && std::isfinite(lastX) && lastX > firstX &&
+                x >= firstX && x <= lastX) {
+                float low = 0.f;
+                float high = totalDuration;
+                for (int iteration = 0; iteration < 28; ++iteration) {
+                    const float middle = (low + high) * 0.5f;
+                    const float mappedX = editor->posForTime(middle).x;
+                    if (!std::isfinite(mappedX)) break;
+                    if (mappedX < x) low = middle;
+                    else high = middle;
+                }
+                return (low + high) * 0.5f;
+            }
+        }
+
+        // Unverified/legacy levels have no trustworthy timeline. Keep their
+        // estimates explicitly proportional to editor level length.
+        return totalDuration * std::clamp(x / endX, 0.f, 1.f);
+    }
+
+    TimedSectionBoundary findBestGameplayBoundary(
+        const std::vector<TimedAnalysisObject>& objects,
+        float minimumTime,
+        float maximumTime,
+        float idealTime
+    ) {
+        TimedSectionBoundary best;
+        float bestScore = std::numeric_limits<float>::infinity();
+
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            const auto& candidate = objects[i];
+            if (candidate.time < minimumTime || candidate.time > maximumTime) continue;
+
+            // A section should begin at an actual gameplay object after a
+            // quieter interval. Score the local object density and spacing,
+            // rather than placing every split at a fixed percentage.
+            constexpr float ACTIVITY_WINDOW_SECONDS = 0.75f;
+            const float windowStart = candidate.time - ACTIVITY_WINDOW_SECONDS;
+            const float windowEnd = candidate.time + ACTIVITY_WINDOW_SECONDS;
+            const auto firstNearby = std::lower_bound(
+                objects.begin(), objects.end(), windowStart,
+                [](const TimedAnalysisObject& object, float time) {
+                    return object.time < time;
+                }
+            );
+            const auto afterNearby = std::upper_bound(
+                objects.begin(), objects.end(), windowEnd,
+                [](float time, const TimedAnalysisObject& object) {
+                    return time < object.time;
+                }
+            );
+            const float localDensity = static_cast<float>(
+                std::distance(firstNearby, afterNearby)
+            );
+
+            const float previousGap = i > 0
+                ? candidate.time - objects[i - 1].time : 0.f;
+            const float nextGap = i + 1 < objects.size()
+                ? objects[i + 1].time - candidate.time : 0.f;
+
+            float score = localDensity * 2.f
+                - std::min(previousGap, 2.5f) * 2.f
+                - std::min(nextGap, 2.5f) * 0.5f
+                + std::abs(candidate.time - idealTime) * 0.08f;
+
+            if (isTransition(candidate.type)) score -= 1.f;
+
+            if (score < bestScore) {
+                bestScore = score;
+                best = { candidate.time, candidate.x };
+            }
+        }
+
+        return best;
+    }
+
     std::vector<float> findPracticeSectionBoundaries(
         LevelEditorLayer* editor,
         float endX,
         float& totalDuration,
         bool& usesVerifiedTime
     ) {
-        std::vector<float> boundaries;
-        if (!editor || !editor->m_level || endX <= 0.f) return boundaries;
+        std::vector<float> output;
+        if (!editor || !editor->m_level || endX <= 0.f) return output;
 
         const int verifiedTicks = editor->m_level->m_timestamp;
         usesVerifiedTime = verifiedTicks > 0;
@@ -212,71 +313,230 @@ namespace {
 
         if (!std::isfinite(totalDuration) || totalDuration <= 0.f) {
             totalDuration = 0.f;
-            return boundaries;
+            return output;
         }
 
-        // Levels shorter than 7 seconds cannot be split into valid sections.
-        // Otherwise use the fewest sections required to keep every section
-        // at or below 25 seconds, and balance their durations evenly.
-        const int sectionCount = std::max(
-            1,
-            static_cast<int>(std::ceil(totalDuration / MAX_SECTION_SECONDS))
-        );
-        if (sectionCount <= 1) return boundaries;
-
-        float previousBoundaryTime = 0.f;
-        for (int sectionIndex = 1; sectionIndex < sectionCount; ++sectionIndex) {
-            const int remainingSections = sectionCount - sectionIndex;
-
-            const float minimumTime = std::max(
-                previousBoundaryTime + MIN_SECTION_SECONDS,
-                totalDuration - remainingSections * MAX_SECTION_SECONDS
+        if (totalDuration < MIN_SECTION_SECONDS) {
+            log::info(
+                "StartPos Practice: level duration {:.2f}s is shorter than one minimum section; keeping it as one section.",
+                totalDuration
             );
-            const float maximumTime = std::min(
-                previousBoundaryTime + MAX_SECTION_SECONDS,
-                totalDuration - remainingSections * MIN_SECTION_SECONDS
-            );
+            return output;
+        }
 
-            if (minimumTime > maximumTime) {
-                log::warn(
-                    "StartPos Practice: couldn't satisfy section duration constraints at boundary {} of {}.",
-                    sectionIndex, sectionCount
-                );
-                break;
+        const auto analysisObjects = collectAnalysisObjects(editor, endX);
+        std::vector<TimedAnalysisObject> timedObjects;
+        timedObjects.reserve(analysisObjects.size());
+
+        for (const auto& object : analysisObjects) {
+            const float time = getTimeAtX(
+                editor, object.x, totalDuration, endX, usesVerifiedTime
+            );
+            if (!std::isfinite(time) || time < 0.f || time > totalDuration) continue;
+            timedObjects.push_back({ object.x, time, object.type });
+        }
+
+        std::sort(timedObjects.begin(), timedObjects.end(),
+            [](const auto& a, const auto& b) { return a.time < b.time; });
+
+        // First find natural section starts:
+        //  - a new gameplay sequence after at least 1.5 seconds without a
+        //    hazard/interaction, and
+        //  - a gameplay transition portal (mode, gravity, size, etc.).
+        // These positions come from actual level objects, not level percentages.
+        constexpr float NATURAL_GAP_SECONDS = 1.5f;
+        constexpr float BOUNDARY_DEDUPE_SECONDS = 0.35f;
+        std::vector<TimedSectionBoundary> naturalBoundaries;
+        float previousObjectTime = -1.f;
+
+        for (const auto& object : timedObjects) {
+            if (previousObjectTime >= 0.f &&
+                object.time - previousObjectTime >= NATURAL_GAP_SECONDS) {
+                naturalBoundaries.push_back({ object.time, object.x });
             }
 
-            // This is the actual section start. Do not shift it earlier to
-            // create a lead-in or move it to a nearby geometry gap.
-            const float sectionStartTime = std::clamp(
-                totalDuration * static_cast<float>(sectionIndex) /
-                    static_cast<float>(sectionCount),
-                minimumTime,
-                maximumTime
-            );
-            const float sectionStartX = getSectionBoundaryX(
-                editor,
-                sectionStartTime,
-                totalDuration,
-                endX,
-                usesVerifiedTime
-            );
+            if (isTransition(object.type)) {
+                naturalBoundaries.push_back({ object.time, object.x });
+            }
+            previousObjectTime = object.time;
+        }
 
-            if (!std::isfinite(sectionStartX) ||
-                sectionStartX <= 0.f ||
-                sectionStartX >= endX ||
-                (!boundaries.empty() && sectionStartX <= boundaries.back())) {
-                log::warn(
-                    "StartPos Practice: invalid exact section start at {:.2f}s; skipping it.",
-                    sectionStartTime
-                );
+        std::sort(naturalBoundaries.begin(), naturalBoundaries.end(),
+            [](const auto& a, const auto& b) { return a.time < b.time; });
+
+        std::vector<TimedSectionBoundary> uniqueNaturalBoundaries;
+        for (const auto& boundary : naturalBoundaries) {
+            if (boundary.time <= 0.1f ||
+                boundary.time >= totalDuration - 0.1f ||
+                boundary.x <= 0.f || boundary.x >= endX) {
                 continue;
             }
 
-            boundaries.push_back(sectionStartX);
-            previousBoundaryTime = sectionStartTime;
+            if (!uniqueNaturalBoundaries.empty() &&
+                boundary.time - uniqueNaturalBoundaries.back().time <
+                    BOUNDARY_DEDUPE_SECONDS) {
+                continue;
+            }
+            uniqueNaturalBoundaries.push_back(boundary);
         }
 
-        return boundaries;
+        // Keep the natural boundaries, plus the level's beginning and end.
+        // Short natural sections are merged with the adjacent section that
+        // produces the best-sized combined interval. Any resulting long
+        // interval is split afterwards.
+        std::vector<TimedSectionBoundary> mergedBoundaries;
+        mergedBoundaries.reserve(uniqueNaturalBoundaries.size() + 2);
+        mergedBoundaries.push_back({ 0.f, 0.f });
+        mergedBoundaries.insert(
+            mergedBoundaries.end(),
+            uniqueNaturalBoundaries.begin(),
+            uniqueNaturalBoundaries.end()
+        );
+        mergedBoundaries.push_back({ totalDuration, endX });
+
+        auto mergeScore = [](float mergedDuration, float untouchedNeighborDuration) {
+            const float overflow = std::max(0.f, mergedDuration - MAX_SECTION_SECONDS);
+            const float shortNeighborPenalty =
+                untouchedNeighborDuration > 0.f &&
+                untouchedNeighborDuration < MIN_SECTION_SECONDS ? 8.f : 0.f;
+            return overflow * 20.f +
+                std::abs(mergedDuration - 16.f) +
+                shortNeighborPenalty;
+        };
+
+        if (mergedBoundaries.size() > 2) {
+            while (true) {
+                int shortestSection = -1;
+                float shortestDuration = MIN_SECTION_SECONDS;
+                for (std::size_t i = 0; i + 1 < mergedBoundaries.size(); ++i) {
+                    const float duration =
+                        mergedBoundaries[i + 1].time - mergedBoundaries[i].time;
+                    if (duration < shortestDuration) {
+                        shortestDuration = duration;
+                        shortestSection = static_cast<int>(i);
+                    }
+                }
+
+                if (shortestSection < 0 || mergedBoundaries.size() <= 2) break;
+
+                const std::size_t i = static_cast<std::size_t>(shortestSection);
+                const bool canMergeLeft = i > 0;
+                const bool canMergeRight = i + 2 < mergedBoundaries.size();
+                bool mergeLeft = canMergeLeft;
+
+                if (canMergeLeft && canMergeRight) {
+                    const float leftCombined =
+                        mergedBoundaries[i + 1].time - mergedBoundaries[i - 1].time;
+                    const float rightCombined =
+                        mergedBoundaries[i + 2].time - mergedBoundaries[i].time;
+                    const float untouchedRight =
+                        i + 2 < mergedBoundaries.size() - 1
+                            ? mergedBoundaries[i + 3].time - mergedBoundaries[i + 2].time
+                            : 0.f;
+                    const float untouchedLeft =
+                        i >= 2
+                            ? mergedBoundaries[i - 1].time - mergedBoundaries[i - 2].time
+                            : 0.f;
+
+                    mergeLeft = mergeScore(leftCombined, untouchedRight) <=
+                        mergeScore(rightCombined, untouchedLeft);
+                } else if (!canMergeLeft && canMergeRight) {
+                    mergeLeft = false;
+                }
+
+                // Removing the start boundary merges the short section left;
+                // removing its end boundary merges it right.
+                if (mergeLeft) mergedBoundaries.erase(mergedBoundaries.begin() + i);
+                else mergedBoundaries.erase(mergedBoundaries.begin() + i + 1);
+            }
+        }
+
+        // Split each remaining interval longer than 25 seconds. For each
+        // split, select the quietest eligible gameplay-object boundary while
+        // enforcing 7-25 second limits on both sides. Only use a timeline
+        // position when there is no gameplay object in the valid range.
+        std::vector<TimedSectionBoundary> finalBoundaries;
+        finalBoundaries.reserve(mergedBoundaries.size() + 8);
+        finalBoundaries.push_back(mergedBoundaries.front());
+
+        for (std::size_t section = 0; section + 1 < mergedBoundaries.size(); ++section) {
+            const auto& sectionStart = mergedBoundaries[section];
+            const auto& sectionEnd = mergedBoundaries[section + 1];
+            const float sectionDuration = sectionEnd.time - sectionStart.time;
+            const int pieces = std::max(
+                1,
+                static_cast<int>(std::ceil(sectionDuration / MAX_SECTION_SECONDS))
+            );
+
+            TimedSectionBoundary previous = sectionStart;
+            for (int piece = 1; piece < pieces; ++piece) {
+                const int remainingPieces = pieces - piece;
+                const float minimumTime = std::max(
+                    previous.time + MIN_SECTION_SECONDS,
+                    sectionEnd.time - remainingPieces * MAX_SECTION_SECONDS
+                );
+                const float maximumTime = std::min(
+                    previous.time + MAX_SECTION_SECONDS,
+                    sectionEnd.time - remainingPieces * MIN_SECTION_SECONDS
+                );
+                const float idealTime = sectionStart.time +
+                    sectionDuration * static_cast<float>(piece) /
+                    static_cast<float>(pieces);
+
+                TimedSectionBoundary chosen = findBestGameplayBoundary(
+                    timedObjects, minimumTime, maximumTime, idealTime
+                );
+
+                if (!std::isfinite(chosen.time) ||
+                    chosen.time <= previous.time ||
+                    chosen.time >= sectionEnd.time ||
+                    !std::isfinite(chosen.x) ||
+                    chosen.x <= previous.x ||
+                    chosen.x >= sectionEnd.x) {
+                    chosen.time = std::clamp(idealTime, minimumTime, maximumTime);
+                    chosen.x = getSectionBoundaryX(
+                        editor,
+                        chosen.time,
+                        totalDuration,
+                        endX,
+                        usesVerifiedTime
+                    );
+                }
+
+                if (!std::isfinite(chosen.x) ||
+                    chosen.x <= previous.x ||
+                    chosen.x >= sectionEnd.x) {
+                    log::warn(
+                        "StartPos Practice: couldn't find a valid split between {:.2f}s and {:.2f}s.",
+                        previous.time, sectionEnd.time
+                    );
+                    continue;
+                }
+
+                finalBoundaries.push_back(chosen);
+                previous = chosen;
+            }
+
+            finalBoundaries.push_back(sectionEnd);
+        }
+
+        for (std::size_t i = 1; i + 1 < finalBoundaries.size(); ++i) {
+            output.push_back(finalBoundaries[i].x);
+            log::info(
+                "StartPos Practice: calculated section {} start at {:.2f}s (x={:.1f}).",
+                i + 1,
+                finalBoundaries[i].time,
+                finalBoundaries[i].x
+            );
+        }
+
+        log::info(
+            "StartPos Practice: analyzed {} gameplay objects, found {} natural boundaries, and planned {} sections of 7-25 seconds.",
+            timedObjects.size(),
+            uniqueNaturalBoundaries.size(),
+            finalBoundaries.size() - 1
+        );
+        return output;
     }
 
     bool hasStartPositionNear(LevelEditorLayer* editor, float x) {
