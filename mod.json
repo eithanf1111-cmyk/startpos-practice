@@ -8,7 +8,7 @@
   },
   "id": "eithanf1111.startpos-practice",
   "name": "StartPos Practice",
-  "version": "v1.11.0",
+  "version": "v1.12.0",
   "developer": "eithanf1111",
-  "description": "Detects natural gameplay sections and places practice Start Positions at their starts; records player paths."
+  "description": "Detects natural gameplay sections and places practice Start Positions at their starts; resets their cameras and records player paths."
 }
