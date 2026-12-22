@@ -195,31 +195,6 @@ namespace {
             : -1.f;
     }
 
-    float scoreSectionBoundary(
-        std::vector<AnalysisObject> const& objects,
-        float boundaryX,
-        float timeSeconds,
-        float idealTime
-    ) {
-        constexpr float ACTIVITY_RADIUS = 180.f;
-        float score = std::abs(timeSeconds - idealTime) * 0.15f;
-
-        for (const auto& object : objects) {
-            const float distance = std::abs(object.x - boundaryX);
-            if (distance >= ACTIVITY_RADIUS) continue;
-
-            float importance = 1.f;
-            if (isHazard(object.type)) importance = 1.4f;
-            else if (isTransition(object.type)) importance = 1.2f;
-            else if (isInteractive(object.type)) importance = 1.0f;
-
-            // Prefer placing a boundary in a quiet gap, away from hazards,
-            // interactions, and mode transitions.
-            score += importance * (1.f - distance / ACTIVITY_RADIUS);
-        }
-        return score;
-    }
-
     std::vector<float> findPracticeSectionBoundaries(
         LevelEditorLayer* editor,
         float endX,
@@ -240,19 +215,16 @@ namespace {
             return boundaries;
         }
 
-        // A level shorter than 7 seconds is one unavoidable short section.
-        // Otherwise choose the smallest number of sections that keeps every
-        // section at or below 25 seconds. Equal spacing gives headroom above
-        // the 7-second minimum, even for a small remainder at the end.
+        // Levels shorter than 7 seconds cannot be split into valid sections.
+        // Otherwise use the fewest sections required to keep every section
+        // at or below 25 seconds, and balance their durations evenly.
         const int sectionCount = std::max(
             1,
             static_cast<int>(std::ceil(totalDuration / MAX_SECTION_SECONDS))
         );
         if (sectionCount <= 1) return boundaries;
 
-        const auto objects = collectAnalysisObjects(editor, endX);
         float previousBoundaryTime = 0.f;
-
         for (int sectionIndex = 1; sectionIndex < sectionCount; ++sectionIndex) {
             const int remainingSections = sectionCount - sectionIndex;
 
@@ -273,61 +245,35 @@ namespace {
                 break;
             }
 
-            const float equalSplitTime =
+            // This is the actual section start. Do not shift it earlier to
+            // create a lead-in or move it to a nearby geometry gap.
+            const float sectionStartTime = std::clamp(
                 totalDuration * static_cast<float>(sectionIndex) /
-                static_cast<float>(sectionCount);
-            const float idealTime = std::clamp(
-                equalSplitTime,
+                    static_cast<float>(sectionCount),
                 minimumTime,
                 maximumTime
             );
-
-            // Search a small window around the balanced split and move it into
-            // the quietest nearby gap. The hard min/max constraints ensure that
-            // no resulting section is shorter than 7s or longer than 25s.
-            const float searchStart = std::max(minimumTime, idealTime - 2.5f);
-            const float searchEnd = std::min(maximumTime, idealTime + 2.5f);
-            constexpr float SEARCH_STEP_SECONDS = 0.25f;
-
-            float bestTime = idealTime;
-            float bestX = getSectionBoundaryX(
-                editor, bestTime, totalDuration, endX, usesVerifiedTime
+            const float sectionStartX = getSectionBoundaryX(
+                editor,
+                sectionStartTime,
+                totalDuration,
+                endX,
+                usesVerifiedTime
             );
-            float bestScore = std::isfinite(bestX) && bestX > 0.f && bestX < endX
-                ? scoreSectionBoundary(objects, bestX, bestTime, idealTime)
-                : std::numeric_limits<float>::infinity();
 
-            for (float candidateTime = searchStart;
-                 candidateTime <= searchEnd + 0.001f;
-                 candidateTime += SEARCH_STEP_SECONDS) {
-                const float candidateX = getSectionBoundaryX(
-                    editor, candidateTime, totalDuration, endX, usesVerifiedTime
-                );
-                if (!std::isfinite(candidateX) || candidateX <= 0.f || candidateX >= endX) {
-                    continue;
-                }
-
-                const float candidateScore = scoreSectionBoundary(
-                    objects, candidateX, candidateTime, idealTime
-                );
-                if (candidateScore < bestScore) {
-                    bestScore = candidateScore;
-                    bestTime = candidateTime;
-                    bestX = candidateX;
-                }
-            }
-
-            if (!std::isfinite(bestX) || bestX <= 0.f || bestX >= endX ||
-                (!boundaries.empty() && bestX <= boundaries.back())) {
+            if (!std::isfinite(sectionStartX) ||
+                sectionStartX <= 0.f ||
+                sectionStartX >= endX ||
+                (!boundaries.empty() && sectionStartX <= boundaries.back())) {
                 log::warn(
-                    "StartPos Practice: invalid section boundary at {:.2f}s; skipping it.",
-                    bestTime
+                    "StartPos Practice: invalid exact section start at {:.2f}s; skipping it.",
+                    sectionStartTime
                 );
                 continue;
             }
 
-            boundaries.push_back(bestX);
-            previousBoundaryTime = bestTime;
+            boundaries.push_back(sectionStartX);
+            previousBoundaryTime = sectionStartTime;
         }
 
         return boundaries;
@@ -965,10 +911,11 @@ namespace {
         );
 
         int addedSections = 0;
-        for (float boundaryX : sectionBoundaries) {
+        for (float sectionStartX : sectionBoundaries) {
+            // Place the Start Position at the section's exact start coordinate.
             if (addStartPosition(
                 editor,
-                getGameplayPositionAtX(editor, boundaryX),
+                getGameplayPositionAtX(editor, sectionStartX),
                 "section"
             )) {
                 ++addedSections;
