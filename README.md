@@ -40,11 +40,11 @@ Other recorders that only save button press/release events (for example, `.gdm` 
 
 ## Section-based Start Position placement
 
-Clicking **Place** divides the level into practice sections, targeting lengths between **7 and 25 seconds**.
+Clicking **Place** divides the level into practice sections, targeting lengths between **7 and 25 seconds**. Each generated Start Position is placed exactly at the start of its section.
 
 1. The planner first uses the level's saved verification timestamp and Geometry Dash's native `LevelEditorLayer::posForTime()` timeline mapping when that information is available.
 2. It creates the smallest number of sections needed to keep sections at or below 25 seconds. The section boundaries are balanced so a leftover few seconds do not become a tiny final section.
-3. Each boundary is adjusted within a small time window to prefer a quieter part of the level. Hazards, rings, pads, and gameplay-transition portals are treated as activity, so a Start Position is less likely to land directly inside a busy sequence.
+3. Each Start Position is placed at the exact calculated start time of its section. Boundaries are not shifted earlier to provide a lead-in or moved to a nearby quiet gap.
 4. A Start Position is placed at the beginning of each section after the first. The level's normal starting point already covers section one. Existing Start Positions near a proposed boundary are preserved instead of duplicated.
 5. If the entire level is shorter than 7 seconds, it remains one section because it cannot be split into sections that all meet the minimum.
 
