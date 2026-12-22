@@ -6,7 +6,7 @@ A Geode mod for Geometry Dash that records player paths from the pause menu, imp
 
 The mod creates two kinds of practice positions when you click **Place SPs** in the editor:
 
-- **Section positions:** extra Start Positions at the starts of time-balanced practice sections. Each section is planned to last between 7 and 25 seconds.
+- **Section positions:** detected from groups of gameplay objects and meaningful gaps between them, then normalized to 7–25-second lengths. Each generated Start Position is placed at the actual start of its resulting section.
 
 Generation is manual: opening a level does not change it. The editor has **Load** and **Place** controls arranged horizontally to the left of the right-hand tool column. Load opens a file picker for a JSON macro; Place generates the positions. Recording is controlled from the playtest pause menu, so it no longer takes up space beside the editor tools. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
 
@@ -40,17 +40,17 @@ Other recorders that only save button press/release events (for example, `.gdm` 
 
 ## Section-based Start Position placement
 
-Clicking **Place** analyzes the actual gameplay layout before generating Start Positions. It targets sections between **7 and 25 seconds**; it does not simply put positions at 25%, 50%, and 75% of every level.
+Clicking **Place** detects gameplay sections from the level's object layout. It does not divide the level into fixed percentages or evenly spaced timestamps.
 
-1. The planner collects hazards, interactive gameplay objects, and gameplay-transition portals, then maps their X coordinates to level time. Verified levels use Geometry Dash's native `LevelEditorLayer::posForTime()` mapping, including speed changes.
-2. It identifies natural section starts at gameplay-transition portals and at the first gameplay object after a gap of at least 1.5 seconds without a hazard or interaction.
-3. Natural sections shorter than 7 seconds are merged with an adjacent section. The merge is chosen to avoid creating another undersized section where possible.
-4. Sections longer than 25 seconds are split. The planner searches the valid 7-to-25-second range for a low-activity gameplay-object position and starts the new section at that object's exact X coordinate. If no suitable object exists, it falls back to Geometry Dash's timeline mapping.
-5. A Start Position is placed at the beginning of every section after the first. The level's normal starting point covers section one. Existing Start Positions near a proposed boundary are preserved instead of duplicated.
-6. A level shorter than 7 seconds stays as one section because it cannot be split into sections that all meet the minimum.
+1. The planner considers gameplay-relevant objects: hazards, interactive objects such as orbs and pads, and mode-transition portals. Decoration and ordinary solid blocks are ignored.
+2. A natural section starts at the first gameplay object after a meaningful gap in activity. A transition portal can also mark a section change. The Start Position is placed at that object's exact X coordinate; it is not moved backwards to add a lead-in.
+3. Sections shorter than **7 seconds** are merged with a neighboring section. When both neighbors are possible, the weaker boundary is removed, while avoiding a merged section longer than 25 seconds when possible.
+4. Sections longer than **25 seconds** are split. The planner searches the allowed 7–25-second interval for a gameplay-object start with low nearby object density, favoring gaps and mode transitions. If no gameplay object exists in the interval, it searches the native timeline for a low-activity point.
+5. For verified levels, object X positions are mapped back to time using the editor's native `posForTime()` mapping (inverted with a bounded search). For unverified or legacy levels, duration is estimated from level length using an approximate horizontal speed.
+6. The level's normal starting point is section one, so the mod adds one Start Position at each later section start. Existing Start Positions near a proposed location are preserved rather than duplicated.
+7. A level shorter than 7 seconds remains one section because it cannot be split while respecting the minimum.
 
-For unverified or legacy levels without a saved timestamp, section time is estimated proportionally from level length using an approximate horizontal speed. Those timings are less precise than the native timeline mapping for verified levels. The mod logs the number of gameplay objects analyzed, how many natural boundaries were found, and the calculated start time and X coordinate of each section.
-
+The planner logs how many natural boundaries it detected, how many short sections it merged, and how many long sections it split. This is a geometry-based heuristic: levels with unusual teleportation, trigger-driven movement, or sparse object layouts may still need manual review.
 
 ## Vertical position estimation
 
