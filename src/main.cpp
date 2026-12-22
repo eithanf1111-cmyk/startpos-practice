@@ -830,7 +830,8 @@ namespace {
                     return;
                 }
                 auto path = *selectedPath;
-                if (path.extension().empty()) path += ".json";
+                const auto selectedExtension = path.extension();
+                if (!selectedExtension || selectedExtension->empty()) path += ".json";
                 auto merged = buildUsablePathSamples(recordedSnapshot);
                 const std::string json = makePlayerPathJson(merged, levelID);
                 auto writeResult = geode::utils::file::writeStringSafe(path, json);
