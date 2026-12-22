@@ -386,12 +386,13 @@ namespace {
         return best;
     }
 
-    void mergeSectionsShorterThanMinimum(
+    int mergeSectionsShorterThanMinimum(
         std::vector<SectionAnchor>& boundaries,
         float totalDuration
     ) {
         // A level shorter than 7 seconds cannot be divided into valid sections.
-        if (totalDuration < MIN_SECTION_SECONDS || boundaries.empty()) return;
+        int mergedCount = 0;
+        if (totalDuration < MIN_SECTION_SECONDS || boundaries.empty()) return mergedCount;
 
         for (size_t iteration = 0; iteration < 10000; ++iteration) {
             size_t shortSectionIndex = boundaries.size() + 1;
@@ -414,12 +415,13 @@ namespace {
                 }
             }
 
-            if (shortSectionIndex > boundaries.size()) return;
+            if (shortSectionIndex > boundaries.size()) return mergedCount;
 
             // Merge an undersized first or final section into its only neighbor.
             if (shortSectionIndex == 0) {
                 boundaries.erase(boundaries.begin());
-                if (boundaries.empty()) return;
+                ++mergedCount;
+                if (boundaries.empty()) return mergedCount;
                 continue;
             }
             if (shortSectionIndex == boundaries.size()) {
@@ -469,8 +471,10 @@ namespace {
             }
 
             boundaries.erase(boundaries.begin() + boundaryToRemove);
-            if (boundaries.empty()) return;
+            ++mergedCount;
+            if (boundaries.empty()) return mergedCount;
         }
+        return mergedCount;
     }
 
     std::vector<float> findPracticeSectionBoundaries(
@@ -551,7 +555,7 @@ namespace {
         }
 
         const size_t naturalSectionCount = sectionAnchors.size() + 1;
-        mergeSectionsShorterThanMinimum(sectionAnchors, totalDuration);
+        const int mergedShortCount = mergeSectionsShorterThanMinimum(sectionAnchors, totalDuration);
 
         // Any remaining section longer than 25 seconds must be split. The
         // split is selected from real gameplay object starts in the allowed
@@ -640,8 +644,9 @@ namespace {
         }
 
         log::info(
-            "StartPos Practice: detected {} natural section starts, merged short sections to satisfy the 7s minimum, added {} geometry-based splits for sections over 25s, and planned {} section boundaries.",
+            "StartPos Practice: detected {} natural section starts, merged {} short sections, added {} geometry-based splits for sections over 25s, and planned {} section boundaries.",
             naturalSectionCount > 0 ? naturalSectionCount - 1 : 0,
+            mergedShortCount,
             forcedSplitCount,
             boundaries.size()
         );
