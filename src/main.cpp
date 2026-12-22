@@ -703,50 +703,34 @@ namespace {
             g_lastSaveError = "The active gameplay layer isn't ready. Close the pause menu and try again.";
             return false;
         }
-
         g_recordedTrajectory.clear();
         g_recordingLevelID = layer->m_level->m_levelID;
         g_recordingLevelName = layer->m_level->m_levelName;
         g_hasPendingRecording = false;
         g_lastSaveError.clear();
         g_isRecording = true;
-
-        log::info(
-            "StartPos Practice: recording started for level '{}' (ID {}).",
-            g_recordingLevelName,
-            g_recordingLevelID
-        );
+        log::info("StartPos Practice: recording started for level '{}' (ID {}).",
+            g_recordingLevelName, g_recordingLevelID);
         return true;
     }
 
     void capturePlayerPathFrame(GJBaseGameLayer* layer) {
         if (!g_isRecording || !layer || layer != g_activeGameplayLayer) return;
         if (!layer->m_level || layer->m_level->m_levelID != g_recordingLevelID) return;
-
         auto player = layer->m_player1;
         if (!player) return;
-
         const CCPoint position = player->getPosition();
-        if (!std::isfinite(position.x) || !std::isfinite(position.y) || position.x < 0.f) {
-            return;
-        }
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) || position.x < 0.f) return;
 
-        // The base-game-layer hook runs for the actual gameplay update, including
-        // practice mode and checkpoint respawns. Skip identical render-frame samples.
+        // Practice checkpoints can reset X. Keep recording through those resets.
         if (!g_recordedTrajectory.empty()) {
             const auto& previous = g_recordedTrajectory.back();
             if (std::abs(previous.x - position.x) < 0.01f &&
-                std::abs(previous.y - position.y) < 0.01f) {
-                return;
-            }
+                std::abs(previous.y - position.y) < 0.01f) return;
         }
-
         if (g_recordedTrajectory.empty()) {
-            log::info(
-                "StartPos Practice: first position captured at ({:.2f}, {:.2f}).",
-                position.x,
-                position.y
-            );
+            log::info("StartPos Practice: first position captured at ({:.2f}, {:.2f}).",
+                position.x, position.y);
         }
         g_recordedTrajectory.push_back({ position.x, position.y });
     }
@@ -756,28 +740,21 @@ namespace {
         for (char& ch : name) {
             const unsigned char value = static_cast<unsigned char>(ch);
             if (value < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
-                ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
-                ch = '_';
-            }
+                ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') ch = '_';
         }
-        while (!name.empty() && (name.back() == '.' || name.back() == ' ')) {
-            name.pop_back();
-        }
+        while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
         return name.empty() ? "player-path" : name;
     }
 
     std::vector<TrajectorySample> buildUsablePathSamples(
         std::vector<TrajectorySample> const& recorded
     ) {
-        // Stable sorting preserves the chronological order of samples with the
-        // same X. In practice mode, a checkpoint can send the player backwards;
-        // the newest pass through an X position should replace the older pass,
-        // rather than averaging two different attempts together.
+        // Keep the newest sample for repeated X positions. This is useful in
+        // practice mode where a checkpoint can send the player backwards.
         auto sorted = recorded;
         std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
             return a.x < b.x;
         });
-
         std::vector<TrajectorySample> merged;
         merged.reserve(sorted.size());
         for (const auto& sample : sorted) {
@@ -790,13 +767,9 @@ namespace {
         return merged;
     }
 
-    std::string makePlayerPathJson(
-        std::vector<TrajectorySample> const& samples,
-        int levelID
-    ) {
+    std::string makePlayerPathJson(std::vector<TrajectorySample> const& samples, int levelID) {
         std::ostringstream json;
-        json << "{\n"
-             << "  \"format\": \"startpos-practice-path-v1\",\n"
+        json << "{\n  \"format\": \"startpos-practice-path-v1\",\n"
              << "  \"framerate\": 240,\n"
              << "  \"levelID\": " << levelID << ",\n"
              << "  \"positions\": [\n";
@@ -815,68 +788,41 @@ namespace {
         if (g_recordedTrajectory.empty()) {
             g_hasPendingRecording = false;
             g_lastSaveError = "No player positions were captured. Make sure gameplay was running after pressing Record.";
-            FLAlertLayer::create(
-                "No Macro To Save",
-                g_lastSaveError.c_str(),
-                "OK"
-            )->show();
+            FLAlertLayer::create("No Macro To Save", g_lastSaveError.c_str(), "OK")->show();
             return;
         }
 
         geode::utils::file::FilePickOptions options;
-        options.filters.push_back({
-            "StartPos player path (*.json)",
-            { ".json" }
-        });
-
+        options.filters.push_back({ "StartPos player path (*.json)", { ".json" } });
         auto defaultDirectory = Mod::get()->getSaveDir() / "macros";
         auto directoryResult = geode::utils::file::createDirectoryAll(defaultDirectory);
         if (!directoryResult) {
-            g_lastSaveError = fmt::format(
-                "Couldn't create the default macros folder: {}",
-                defaultDirectory.string()
-            );
+            g_lastSaveError = fmt::format("Couldn't create the default macros folder: {}",
+                defaultDirectory.string());
             g_hasPendingRecording = true;
-            FLAlertLayer::create(
-                "Couldn't Open Save Dialog",
-                g_lastSaveError.c_str(),
-                "OK"
-            )->show();
+            FLAlertLayer::create("Couldn't Open Save Dialog", g_lastSaveError.c_str(), "OK")->show();
             return;
         }
+        options.defaultPath = defaultDirectory /
+            (sanitizeMacroFileName(g_recordingLevelName) + "-player-path.json");
 
-        const std::string safeName = sanitizeMacroFileName(g_recordingLevelName);
-        options.defaultPath = defaultDirectory / (safeName + "-player-path.json");
-
-        // Keep the original samples until the write succeeds. Cancelling the file
-        // picker or a failed write leaves a Save Macro button in the pause menu.
+        // Keep the recording until the selected destination is written successfully.
         const auto recordedSnapshot = g_recordedTrajectory;
         const int levelID = g_recordingLevelID;
+        const std::string levelName = g_recordingLevelName;
         g_isSavingMacro = true;
-
         geode::async::spawn(
-            geode::utils::file::pick(
-                geode::utils::file::PickMode::SaveFile,
-                options
-            ),
-            [recordedSnapshot, levelID](auto result) mutable {
+            geode::utils::file::pick(geode::utils::file::PickMode::SaveFile, options),
+            [recordedSnapshot, levelID, levelName](auto result) mutable {
                 if (!result) {
                     g_isSavingMacro = false;
                     g_hasPendingRecording = true;
                     g_lastSaveError = "Save was cancelled. Your recording is still in memory; press Save Macro in the pause menu to choose a location.";
-                    FLAlertLayer::create(
-                        "Save Cancelled",
-                        g_lastSaveError.c_str(),
-                        "OK"
-                    )->show();
+                    FLAlertLayer::create("Save Cancelled", g_lastSaveError.c_str(), "OK")->show();
                     return;
                 }
-
                 auto path = result.unwrap();
-                if (path.extension().empty()) {
-                    path += ".json";
-                }
-
+                if (path.extension().empty()) path += ".json";
                 auto merged = buildUsablePathSamples(recordedSnapshot);
                 const std::string json = makePlayerPathJson(merged, levelID);
                 auto writeResult = geode::utils::file::writeStringSafe(path, json);
@@ -885,43 +831,26 @@ namespace {
                     g_hasPendingRecording = true;
                     g_lastSaveError = fmt::format(
                         "Couldn't write the macro to: {}. Your recording is still in memory; try Save Macro again.",
-                        path.string()
-                    );
-                    FLAlertLayer::create(
-                        "Macro Save Failed",
-                        g_lastSaveError.c_str(),
-                        "OK"
-                    )->show();
+                        path.string());
+                    FLAlertLayer::create("Macro Save Failed", g_lastSaveError.c_str(), "OK")->show();
                     log::error("StartPos Practice: failed to write selected macro path: {}", path.string());
                     return;
                 }
-
                 g_macroTrajectory = std::move(merged);
                 g_macroLevelID = levelID;
-                g_macroLevelName = g_recordingLevelName;
+                g_macroLevelName = levelName;
                 g_lastSavedMacroPath = path.string();
                 g_recordedTrajectory.clear();
                 g_isSavingMacro = false;
                 g_hasPendingRecording = false;
-
                 const float coverage = g_macroTrajectory.size() > 1
-                    ? g_macroTrajectory.back().x - g_macroTrajectory.front().x
-                    : 0.f;
-                log::info(
-                    "StartPos Practice: saved {} unique positions ({} raw samples, {:.1f} X units) to {}.",
-                    g_macroTrajectory.size(),
-                    recordedSnapshot.size(),
-                    coverage,
-                    path.string()
-                );
-
+                    ? g_macroTrajectory.back().x - g_macroTrajectory.front().x : 0.f;
+                log::info("StartPos Practice: saved {} unique positions ({} raw samples, {:.1f} X units) to {}.",
+                    g_macroTrajectory.size(), recordedSnapshot.size(), coverage, path.string());
                 FLAlertLayer::create(
                     "Macro Saved",
-                    fmt::format(
-                        "Saved {} unique position samples to:\n{}\n\nThe path is loaded and ready for Place SPs.",
-                        g_macroTrajectory.size(),
-                        path.string()
-                    ).c_str(),
+                    fmt::format("Saved {} unique position samples to:\n{}\n\nThe path is loaded and ready for Place SPs.",
+                        g_macroTrajectory.size(), path.string()).c_str(),
                     "OK"
                 )->show();
             }
@@ -932,14 +861,10 @@ namespace {
         if (g_isRecording) {
             g_isRecording = false;
             g_hasPendingRecording = !g_recordedTrajectory.empty();
-            log::info(
-                "StartPos Practice: recording stopped with {} raw samples.",
-                g_recordedTrajectory.size()
-            );
+            log::info("StartPos Practice: recording stopped with {} raw samples.",
+                g_recordedTrajectory.size());
         }
-        if (g_hasPendingRecording) {
-            requestPlayerPathSave();
-        }
+        if (g_hasPendingRecording) requestPlayerPathSave();
     }
 
     void generatePracticePositions(LevelEditorLayer* editor) {
@@ -986,47 +911,47 @@ namespace {
 class $modify(StartPosPracticePlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
-        // Do not use PlayLayer::get(): its global accessor is unreliable in
-        // Geometry Dash 2.2091. Keep the real instance from its init hook.
+        // Cache the exact instance instead of relying on the global accessor.
         g_activeGameplayLayer = this;
         return true;
     }
 
     void levelComplete() {
-        if (g_isRecording || g_hasPendingRecording) {
-            stopRecordingAndChooseSavePath();
-        }
+        if (g_isRecording || g_hasPendingRecording) stopRecordingAndChooseSavePath();
         PlayLayer::levelComplete();
     }
 
-    void onQuiclass $modify(StartPosPracticePauseLayer, PauseLayer) {
+    void onQuit() {
+        if (g_isRecording || g_hasPendingRecording) stopRecordingAndChooseSavePath();
+        if (g_activeGameplayLayer == this) g_activeGameplayLayer = nullptr;
+        PlayLayer::onQuit();
+    }
+};
+
+class $modify(StartPosPracticeBaseGameLayer, GJBaseGameLayer) {
+    void update(float dt) {
+        GJBaseGameLayer::update(dt);
+        capturePlayerPathFrame(this);
+    }
+};
+
+class $modify(StartPosPracticePauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-
         if (!g_activeGameplayLayer) return;
 
-        const bool recording = g_isRecording;
-        const bool pendingSave = g_hasPendingRecording;
-        const char* title = recording ? "Stop Rec" : (pendingSave ? "Save Macro" : "Record");
-        const char* buttonTexture = recording ? "GJ_button_06.png" : "GJ_button_01.png";
-
+        const char* title = g_isRecording ? "Stop Rec" :
+            (g_hasPendingRecording ? "Save Macro" : "Record");
+        const char* texture = g_isRecording ? "GJ_button_06.png" : "GJ_button_01.png";
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
-        auto sprite = ButtonSprite::create(
-            title,
-            "bigFont.fnt",
-            buttonTexture,
-            0.6f
-        );
+        auto sprite = ButtonSprite::create(title, "bigFont.fnt", texture, 0.6f);
         if (!sprite) return;
         sprite->setScale(0.45f);
 
         auto button = CCMenuItemSpriteExtra::create(
-            sprite,
-            this,
-            menu_selector(StartPosPracticePauseLayer::onToggleRecording)
+            sprite, this, menu_selector(StartPosPracticePauseLayer::onToggleRecording)
         );
         button->setID("startpos-practice-recording-button"_spr);
-
         auto menu = CCMenu::create();
         menu->setID("startpos-practice-recording-menu"_spr);
         menu->addChild(button);
@@ -1043,7 +968,6 @@ class $modify(StartPosPracticePlayLayer, PlayLayer) {
             )->show();
             return;
         }
-
         if (g_isSavingMacro) return;
 
         if (g_isRecording) {
@@ -1051,41 +975,22 @@ class $modify(StartPosPracticePlayLayer, PlayLayer) {
             stopRecordingAndChooseSavePath();
             return;
         }
-
         if (g_hasPendingRecording) {
             if (sender) static_cast<CCNode*>(sender)->setVisible(false);
             requestPlayerPathSave();
             return;
         }
-
         if (!beginPlayerPathRecording(g_activeGameplayLayer)) {
-            FLAlertLayer::create(
-                "Couldn't Start Recording",
-                g_lastSaveError.c_str(),
-                "OK"
-            )->show();
+            FLAlertLayer::create("Couldn't Start Recording", g_lastSaveError.c_str(), "OK")->show();
             return;
         }
 
         if (sender) static_cast<CCNode*>(sender)->setVisible(false);
         FLAlertLayer::create(
             "Recording Started",
-            "Recording is now active. Resume the level and play; practice checkpoints are supported. Pause again and press Stop Rec when you want to save.",
+            "Recording is active. Resume the level and play; practice checkpoints are supported. Pause again and press Stop Rec when you want to save.",
             "OK"
         )->show();
-    }
-};
-
-  } else {
-            const std::string message = g_lastSaveError.empty()
-                ? "The recording could not be saved. If the file write failed, the recording is still active; pause again and press Stop Rec to retry."
-                : g_lastSaveError;
-            FLAlertLayer::create(
-                "Recording Not Saved",
-                message.c_str(),
-                "OK"
-            )->show();
-        }
     }
 };
 
