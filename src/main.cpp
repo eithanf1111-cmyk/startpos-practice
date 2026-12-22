@@ -13,6 +13,7 @@
 #include <string>
 #include <sstream>
 #include <initializer_list>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -183,7 +184,9 @@ namespace {
     ) {
         if (hasVerifiedTime && editor) {
             const CCPoint timelinePosition = editor->posForTime(timeSeconds);
-            if (std::isfinite(timelinePosition.x) && timelinePosition.x > 0.f) {
+            if (std::isfinite(timelinePosition.x) &&
+                timelinePosition.x > 0.f &&
+                timelinePosition.x < endX) {
                 return timelinePosition.x;
             }
         }
@@ -290,7 +293,9 @@ namespace {
             float bestX = getSectionBoundaryX(
                 editor, bestTime, totalDuration, endX, usesVerifiedTime
             );
-            float bestScore = scoreSectionBoundary(objects, bestX, bestTime, idealTime);
+            float bestScore = std::isfinite(bestX) && bestX > 0.f && bestX < endX
+                ? scoreSectionBoundary(objects, bestX, bestTime, idealTime)
+                : std::numeric_limits<float>::infinity();
 
             for (float candidateTime = searchStart;
                  candidateTime <= searchEnd + 0.001f;
@@ -312,7 +317,8 @@ namespace {
                 }
             }
 
-            if (!std::isfinite(bestX) || bestX <= 0.f || bestX >= endX) {
+            if (!std::isfinite(bestX) || bestX <= 0.f || bestX >= endX ||
+                (!boundaries.empty() && bestX <= boundaries.back())) {
                 log::warn(
                     "StartPos Practice: invalid section boundary at {:.2f}s; skipping it.",
                     bestTime
