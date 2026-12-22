@@ -694,22 +694,46 @@ namespace {
 
 
 
-    void beginPlayerPathRecording(PlayLayer* layer) {
-        if (!layer || !layer->m_level || !layer->m_player1) return;
+    bool beginPlayerPathRecording(PlayLayer* layer) {
+        if (!layer) {
+            g_lastSaveError = "The playtest layer is not available. Close the pause menu and try again.";
+            return false;
+        }
+        if (!layer->m_level) {
+            g_lastSaveError = "The active level data is not available yet. Resume the playtest and try Record again.";
+            return false;
+        }
+
         g_recordedTrajectory.clear();
         g_recordingLevelID = layer->m_level->m_levelID;
         g_recordingLevelName = layer->m_level->m_levelName;
         g_isRecording = true;
-        log::info("StartPos Practice: player path recording started.");
+
+        // The player object can briefly be unavailable while the pause layer is
+        // being constructed. Start recording anyway and capture as soon as it
+        // becomes available in PlayLayer::update.
+        log::info("StartPos Practice: recording armed for level '{}' (ID {}). Waiting for player updates.",
+            g_recordingLevelName, g_recordingLevelID);
+        return true;
     }
 
     void capturePlayerPathFrame(PlayLayer* layer) {
-        if (!g_isRecording || !layer || !layer->m_player1 || !layer->m_level) return;
-        if (layer->m_level->m_levelID != g_recordingLevelID ||
-            layer->m_level->m_levelName != g_recordingLevelName) return;
+        if (!g_isRecording || !layer || !layer->m_level) return;
 
-        const CCPoint position = layer->m_player1->getPosition();
+        // Keep the level-ID guard, but don't compare the level name every frame:
+        // Geode/game level-name strings can be transient while the play layer is
+        // being initialized. The level ID is the stable recording identity.
+        if (layer->m_level->m_levelID != g_recordingLevelID) return;
+
+        auto player = layer->m_player1;
+        if (!player) return;
+
+        const CCPoint position = player->getPosition();
         if (std::isfinite(position.x) && std::isfinite(position.y) && position.x >= 0.f) {
+            if (g_recordedTrajectory.empty()) {
+                log::info("StartPos Practice: first player position captured at ({:.2f}, {:.2f}).",
+                    position.x, position.y);
+            }
             g_recordedTrajectory.push_back({ position.x, position.y });
         }
     }
@@ -904,11 +928,18 @@ class $modify(StartPosPracticePauseLayer, PauseLayer) {
         if (!layer) return;
 
         if (!g_isRecording) {
-            beginPlayerPathRecording(layer);
+            if (!beginPlayerPathRecording(layer)) {
+                FLAlertLayer::create(
+                    "Couldn't Start Recording",
+                    g_lastSaveError.c_str(),
+                    "OK"
+                )->show();
+                return;
+            }
             if (sender) static_cast<CCNode*>(sender)->setVisible(false);
             FLAlertLayer::create(
-                "Recording Started",
-                "Resume the playtest to record the player's path. Pause again and press Stop Rec when you are done.",
+                "Recording Armed",
+                "Recording is armed. Resume the playtest; player positions will be captured automatically once gameplay updates. Pause again and press Stop Rec when you are done.",
                 "OK"
             )->show();
             return;
