@@ -26,7 +26,6 @@ namespace {
     constexpr float EXISTING_STARTPOS_TOLERANCE = 40.f;
     constexpr float MIN_SECTION_SECONDS = 7.f;
     constexpr float MAX_SECTION_SECONDS = 25.f;
-    constexpr float TARGET_SECTION_SECONDS = 15.f;
     constexpr float DEFAULT_UNVERIFIED_SPEED = 300.f;
 
     struct LevelExtent {
