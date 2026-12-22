@@ -23,12 +23,11 @@ namespace {
     constexpr float LEGACY_END_WALL_PADDING = 355.f;
     constexpr float GAME_TICKS_PER_SECOND = 240.f;
 
-    constexpr float ANALYSIS_WINDOW = 600.f;
-    constexpr float ANALYSIS_STEP = 300.f;
-    constexpr float CHALLENGE_LEAD_IN = 150.f;
-    constexpr float MIN_SUGGESTION_SPACING = 700.f;
     constexpr float EXISTING_STARTPOS_TOLERANCE = 40.f;
-    constexpr size_t MAX_DIFFICULTY_POSITIONS = 8;
+    constexpr float MIN_SECTION_SECONDS = 7.f;
+    constexpr float MAX_SECTION_SECONDS = 25.f;
+    constexpr float TARGET_SECTION_SECONDS = 15.f;
+    constexpr float DEFAULT_UNVERIFIED_SPEED = 300.f;
 
     struct LevelExtent {
         float rightmostObjectX = 0.f;
@@ -60,12 +59,6 @@ namespace {
     std::vector<TrajectorySample> g_recordedTrajectory;
     std::string g_lastSavedMacroPath;
     std::string g_lastSaveError;
-
-    struct WindowScore {
-        float startX = 0.f;
-        float score = 0.f;
-        float firstHazardX = -1.f;
-    };
 
     LevelExtent getLevelExtent(LevelEditorLayer* editor) {
         LevelExtent extent;
@@ -182,89 +175,157 @@ namespace {
         return objects;
     }
 
-    std::vector<float> findDifficultyStarts(LevelEditorLayer* editor, float endX) {
-        std::vector<float> suggestions;
+    float getSectionBoundaryX(
+        LevelEditorLayer* editor,
+        float timeSeconds,
+        float totalDuration,
+        float endX,
+        bool hasVerifiedTime
+    ) {
+        if (hasVerifiedTime && editor) {
+            const CCPoint timelinePosition = editor->posForTime(timeSeconds);
+            if (std::isfinite(timelinePosition.x) && timelinePosition.x > 0.f) {
+                return timelinePosition.x;
+            }
+        }
+        return totalDuration > 0.f
+            ? endX * std::clamp(timeSeconds / totalDuration, 0.f, 1.f)
+            : -1.f;
+    }
+
+    float scoreSectionBoundary(
+        std::vector<AnalysisObject> const& objects,
+        float boundaryX,
+        float timeSeconds,
+        float idealTime
+    ) {
+        constexpr float ACTIVITY_RADIUS = 180.f;
+        float score = std::abs(timeSeconds - idealTime) * 0.15f;
+
+        for (const auto& object : objects) {
+            const float distance = std::abs(object.x - boundaryX);
+            if (distance >= ACTIVITY_RADIUS) continue;
+
+            float importance = 1.f;
+            if (isHazard(object.type)) importance = 1.4f;
+            else if (isTransition(object.type)) importance = 1.2f;
+            else if (isInteractive(object.type)) importance = 1.0f;
+
+            // Prefer placing a boundary in a quiet gap, away from hazards,
+            // interactions, and mode transitions.
+            score += importance * (1.f - distance / ACTIVITY_RADIUS);
+        }
+        return score;
+    }
+
+    std::vector<float> findPracticeSectionBoundaries(
+        LevelEditorLayer* editor,
+        float endX,
+        float& totalDuration,
+        bool& usesVerifiedTime
+    ) {
+        std::vector<float> boundaries;
+        if (!editor || !editor->m_level || endX <= 0.f) return boundaries;
+
+        const int verifiedTicks = editor->m_level->m_timestamp;
+        usesVerifiedTime = verifiedTicks > 0;
+        totalDuration = usesVerifiedTime
+            ? static_cast<float>(verifiedTicks) / GAME_TICKS_PER_SECOND
+            : endX / DEFAULT_UNVERIFIED_SPEED;
+
+        if (!std::isfinite(totalDuration) || totalDuration <= 0.f) {
+            totalDuration = 0.f;
+            return boundaries;
+        }
+
+        // A level shorter than 7 seconds is one unavoidable short section.
+        // Otherwise choose the smallest number of sections that keeps every
+        // section at or below 25 seconds. Equal spacing gives headroom above
+        // the 7-second minimum, even for a small remainder at the end.
+        const int sectionCount = std::max(
+            1,
+            static_cast<int>(std::ceil(totalDuration / MAX_SECTION_SECONDS))
+        );
+        if (sectionCount <= 1) return boundaries;
+
         const auto objects = collectAnalysisObjects(editor, endX);
-        if (objects.empty() || endX <= ANALYSIS_WINDOW) return suggestions;
+        float previousBoundaryTime = 0.f;
 
-        std::vector<WindowScore> scores;
-        for (float start = 0.f; start + ANALYSIS_WINDOW <= endX; start += ANALYSIS_STEP) {
-            const float finish = start + ANALYSIS_WINDOW;
-            int hazards = 0;
-            int interactions = 0;
-            int transitions = 0;
-            int closeHazardPairs = 0;
-            float firstHazard = -1.f;
-            float previousHazard = -1.f;
+        for (int sectionIndex = 1; sectionIndex < sectionCount; ++sectionIndex) {
+            const int remainingSections = sectionCount - sectionIndex;
 
-            for (const auto& object : objects) {
-                if (object.x < start) continue;
-                if (object.x >= finish) break;
+            const float minimumTime = std::max(
+                previousBoundaryTime + MIN_SECTION_SECONDS,
+                totalDuration - remainingSections * MAX_SECTION_SECONDS
+            );
+            const float maximumTime = std::min(
+                previousBoundaryTime + MAX_SECTION_SECONDS,
+                totalDuration - remainingSections * MIN_SECTION_SECONDS
+            );
 
-                if (isHazard(object.type)) {
-                    ++hazards;
-                    if (firstHazard < 0.f) firstHazard = object.x;
-                    if (previousHazard >= 0.f && object.x - previousHazard <= 110.f) {
-                        ++closeHazardPairs;
-                    }
-                    previousHazard = object.x;
+            if (minimumTime > maximumTime) {
+                log::warn(
+                    "StartPos Practice: couldn't satisfy section duration constraints at boundary {} of {}.",
+                    sectionIndex, sectionCount
+                );
+                break;
+            }
+
+            const float equalSplitTime =
+                totalDuration * static_cast<float>(sectionIndex) /
+                static_cast<float>(sectionCount);
+            const float idealTime = std::clamp(
+                equalSplitTime,
+                minimumTime,
+                maximumTime
+            );
+
+            // Search a small window around the balanced split and move it into
+            // the quietest nearby gap. The hard min/max constraints ensure that
+            // no resulting section is shorter than 7s or longer than 25s.
+            const float searchStart = std::max(minimumTime, idealTime - 2.5f);
+            const float searchEnd = std::min(maximumTime, idealTime + 2.5f);
+            constexpr float SEARCH_STEP_SECONDS = 0.25f;
+
+            float bestTime = idealTime;
+            float bestX = getSectionBoundaryX(
+                editor, bestTime, totalDuration, endX, usesVerifiedTime
+            );
+            float bestScore = scoreSectionBoundary(objects, bestX, bestTime, idealTime);
+
+            for (float candidateTime = searchStart;
+                 candidateTime <= searchEnd + 0.001f;
+                 candidateTime += SEARCH_STEP_SECONDS) {
+                const float candidateX = getSectionBoundaryX(
+                    editor, candidateTime, totalDuration, endX, usesVerifiedTime
+                );
+                if (!std::isfinite(candidateX) || candidateX <= 0.f || candidateX >= endX) {
+                    continue;
                 }
-                if (isInteractive(object.type)) ++interactions;
-                if (isTransition(object.type)) ++transitions;
-            }
 
-            if (hazards == 0 && interactions == 0 && transitions == 0) continue;
-
-            // Geometry-only heuristic, normalized and capped so a single
-            // extremely dense cluster cannot dominate every other section.
-            const float hazardScore = std::min(hazards / 7.f, 1.f);
-            const float precisionScore = std::min(closeHazardPairs / 3.f, 1.f);
-            const float interactionScore = std::min(interactions / 5.f, 1.f);
-            const float transitionScore = std::min(transitions / 3.f, 1.f);
-            const float total =
-                0.45f * hazardScore +
-                0.25f * precisionScore +
-                0.15f * interactionScore +
-                0.15f * transitionScore;
-
-            scores.push_back({ start, total, firstHazard });
-        }
-
-        // Keep local peaks, rather than every overlapping window.
-        std::vector<WindowScore> peaks;
-        for (size_t i = 0; i < scores.size(); ++i) {
-            const float before = i > 0 ? scores[i - 1].score : -1.f;
-            const float after = i + 1 < scores.size() ? scores[i + 1].score : -1.f;
-            if (scores[i].score >= 0.28f &&
-                scores[i].score >= before &&
-                scores[i].score >= after) {
-                peaks.push_back(scores[i]);
-            }
-        }
-
-        std::sort(peaks.begin(), peaks.end(), [](const auto& a, const auto& b) {
-            return a.score > b.score;
-        });
-
-        for (const auto& peak : peaks) {
-            if (peak.firstHazardX < 0.f) continue;
-            const float candidate = std::max(0.f, peak.firstHazardX - CHALLENGE_LEAD_IN);
-
-            bool tooClose = false;
-            for (float chosen : suggestions) {
-                if (std::abs(chosen - candidate) < MIN_SUGGESTION_SPACING) {
-                    tooClose = true;
-                    break;
+                const float candidateScore = scoreSectionBoundary(
+                    objects, candidateX, candidateTime, idealTime
+                );
+                if (candidateScore < bestScore) {
+                    bestScore = candidateScore;
+                    bestTime = candidateTime;
+                    bestX = candidateX;
                 }
             }
-            if (tooClose) continue;
 
-            suggestions.push_back(candidate);
-            if (suggestions.size() >= MAX_DIFFICULTY_POSITIONS) break;
+            if (!std::isfinite(bestX) || bestX <= 0.f || bestX >= endX) {
+                log::warn(
+                    "StartPos Practice: invalid section boundary at {:.2f}s; skipping it.",
+                    bestTime
+                );
+                continue;
+            }
+
+            boundaries.push_back(bestX);
+            previousBoundaryTime = bestTime;
         }
 
-        std::sort(suggestions.begin(), suggestions.end());
-        return suggestions;
+        return boundaries;
     }
 
     bool hasStartPositionNear(LevelEditorLayer* editor, float x) {
@@ -892,28 +953,51 @@ namespace {
             return;
         }
 
-        // Coverage positions provide a simple route through the entire level.
-        // Difficulty positions add focused practice before dense/challenging parts.
-        int addedCoverage = 0;
-        for (float progress : { 0.25f, 0.50f, 0.75f }) {
-            const CCPoint position = getPositionForProgress(editor, progress, extent);
-            if (addStartPosition(editor, position, "coverage")) ++addedCoverage;
-        }
+        float totalDuration = 0.f;
+        bool usesVerifiedTime = false;
+        const auto sectionBoundaries = findPracticeSectionBoundaries(
+            editor, endX, totalDuration, usesVerifiedTime
+        );
 
-        const auto difficultyStarts = findDifficultyStarts(editor, endX);
-        int addedDifficulty = 0;
-        for (float x : difficultyStarts) {
-            if (addStartPosition(editor, getGameplayPositionAtX(editor, x), "difficulty")) {
-                ++addedDifficulty;
+        int addedSections = 0;
+        for (float boundaryX : sectionBoundaries) {
+            if (addStartPosition(
+                editor,
+                getGameplayPositionAtX(editor, boundaryX),
+                "section"
+            )) {
+                ++addedSections;
             }
         }
 
+        const int sectionCount = static_cast<int>(sectionBoundaries.size()) + 1;
+        const float averageSectionTime = sectionCount > 0
+            ? totalDuration / static_cast<float>(sectionCount)
+            : totalDuration;
+
         log::info(
-            "StartPos Practice: generation finished. Added {} coverage and {} difficulty positions ({} difficulty candidates found).",
-            addedCoverage,
-            addedDifficulty,
-            difficultyStarts.size()
+            "StartPos Practice: section placement finished. Level duration {:.2f}s ({}), {} planned sections, average {:.2f}s, added {} section Start Positions. Section limits: {:.0f}-{:.0f}s.",
+            totalDuration,
+            usesVerifiedTime ? "verified timestamp" : "estimated from level length",
+            sectionCount,
+            averageSectionTime,
+            addedSections,
+            MIN_SECTION_SECONDS,
+            MAX_SECTION_SECONDS
         );
+
+        if (totalDuration > 0.f && totalDuration < MIN_SECTION_SECONDS) {
+            FLAlertLayer::create(
+                "Level Is Shorter Than One Section",
+                fmt::format(
+                    "This level is {:.1f} seconds long, so it is kept as one section. The minimum section length is 7 seconds.",
+                    totalDuration
+                ).c_str(),
+                "OK"
+            )->show();
+        } else if (sectionBoundaries.empty()) {
+            log::info("StartPos Practice: this level fits into one section; no extra Start Positions are needed.");
+        }
     }
 }
 
