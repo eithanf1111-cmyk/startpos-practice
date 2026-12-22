@@ -26,7 +26,7 @@ namespace {
 
     constexpr float EXISTING_STARTPOS_TOLERANCE = 40.f;
     constexpr float MIN_SECTION_SECONDS = 7.f;
-    constexpr float MAX_SECTION_SECONDS = 25.f;
+    constexpr float MAX_SECTION_SECONDS = 15.f;
     constexpr float DEFAULT_UNVERIFIED_SPEED = 300.f;
 
     struct LevelExtent {
@@ -1075,6 +1075,17 @@ namespace {
         }
 
         start->setStartPos(position);
+
+        // Reset Camera clears camera offsets/rotations/zoom inherited from
+        // camera triggers before this Start Position and recenters on the spawn.
+        if (start->m_startSettings) {
+            start->m_startSettings->m_resetCamera = true;
+        } else {
+            log::warn(
+                "StartPos Practice: created Start Position has no settings object; couldn't enable Reset Camera."
+            );
+        }
+
         log::info(
             "StartPos Practice: placed {} Start Position at x={:.1f}, y={:.1f}.",
             label,
