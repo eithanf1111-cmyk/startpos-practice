@@ -13,14 +13,16 @@ Generation is manual: opening a level does not change it. The editor has **Load*
 
 ## Recording a player path
 
-1. Start a playtest of the level.
-2. Pause the playtest and click **Record** in the pause menu.
-3. Resume playing. The mod samples the player's actual X/Y position as the game updates.
-4. Pause again and click **Stop Rec** to finish and save. Leaving the playtest or completing the level also saves automatically.
-5. The mod writes `recorded-player-path.json` inside the `macros` folder in its Geode mod save directory. Short recordings are saved too; the file is only useful for placement where it has enough distinct X positions. The pause menu shows the exact saved file path. If a write fails, recording remains active so you can retry **Stop Rec**. The path is also loaded into the current editor session, so after returning to the editor you can click **Place** immediately. You can also use **Load** to import the saved JSON later.
+1. Start a level or an editor playtest and pause it.
+2. Click **Record** in the pause menu.
+3. Resume and play. The recorder samples the live player position after each gameplay-layer update.
+4. This also works in practice mode. Samples collected before and after checkpoint respawns are retained; when an X position is revisited, the latest pass is used.
+5. Pause and click **Stop Rec**. A system **Save File** dialog lets you choose the folder and filename. JSON is appended when no extension is supplied.
+6. If you cancel the dialog or the write fails, the recording stays in memory and the pause-menu button changes to **Save Macro**, so you can retry without recording again.
 
-The recording controls are available from the pause menu: **Record** starts a new path and **Stop Rec** saves it. The recording stores the player's position path, not button presses. It is designed to provide the Y coordinates needed for Start Position placement. The path is associated with the level ID and name so it is not applied to a different level by accident.
+The suggested starting location is the mod's `macros` folder, but the user can choose another destination. The saved path is loaded into the current editor session, so you can return to the editor and click **Place** immediately. You can also use **Load** to import a saved JSON file later.
 
+Recording uses the active gameplay-layer instance directly and samples from `GJBaseGameLayer::update`. It does not depend on the global `PlayLayer::get()` accessor.
 
 ## Importing ToastyReplay GDR JSON paths
 
