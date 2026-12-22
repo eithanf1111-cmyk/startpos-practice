@@ -195,65 +195,6 @@ namespace {
             : -1.f;
     }
 
-    struct TimedAnalysisObject {
-        float time = 0.f;
-        float x = 0.f;
-        GameObjectType type = GameObjectType::Decoration;
-    };
-
-    struct SectionAnchor {
-        float time = 0.f;
-        float x = 0.f;
-        float strength = 0.f;
-    };
-
-    float getTimelineTimeAtX(
-        LevelEditorLayer* editor,
-        float x,
-        float totalDuration,
-        float endX,
-        bool hasVerifiedTime
-    ) {
-        const auto estimateFromLength = [&]() {
-            return endX > 0.f
-                ? totalDuration * std::clamp(x / endX, 0.f, 1.f)
-                : 0.f;
-        };
-
-        if (!hasVerifiedTime || !editor || !std::isfinite(x)) {
-            return estimateFromLength();
-        }
-
-        const CCPoint timelineStart = editor->posForTime(0.f);
-        const CCPoint timelineEnd = editor->posForTime(totalDuration);
-        if (!std::isfinite(timelineStart.x) ||
-            !std::isfinite(timelineEnd.x) ||
-            timelineEnd.x <= timelineStart.x) {
-            return estimateFromLength();
-        }
-
-        if (x <= timelineStart.x) return 0.f;
-        if (x >= timelineEnd.x) return totalDuration;
-
-        // Invert the editor's native time-to-position mapping. This avoids
-        // assuming that X advances at a constant speed through every portal.
-        float lowerTime = 0.f;
-        float upperTime = totalDuration;
-        for (int iteration = 0; iteration < 28; ++iteration) {
-            const float middleTime = (lowerTime + upperTime) * 0.5f;
-            const CCPoint middlePosition = editor->posForTime(middleTime);
-            if (!std::isfinite(middlePosition.x)) return estimateFromLength();
-
-            if (middlePosition.x < x) {
-                lowerTime = middleTime;
-            } else {
-                upperTime = middleTime;
-            }
-        }
-
-        return (lowerTime + upperTime) * 0.5f;
-    }
-
     float getLocalActivityScore(
         const std::vector<TimedAnalysisObject>& objects,
         float candidateTime
@@ -295,57 +236,50 @@ namespace {
             maximumTime
         );
 
-        SectionAnchor best;
-        float bestScore = std::numeric_limits<float>::infinity();
-
-        // Prefer the start of an actual gameplay-object cluster. A candidate
-        // is the object's own X coordinate, never a lead-in before that object.
-        for (size_t i = 0; i < objects.size(); ++i) {
-            const auto& object = objects[i];
-            if (object.time < minimumTime || object.time > maximumTime) continue;
-
-            float score = getLocalActivityScore(objects, object.time);
-            score += std::abs(object.time - preferredTime) * 0.012f;
-
-            if (i > 0) {
-                const float gapBefore = object.time - objects[i - 1].time;
-                score -= std::min(gapBefore, 3.f) * 0.3f;
-                if (isTransition(objects[i - 1].type)) score -= 0.8f;
-            }
-
-            if (score < bestScore) {
-                bestScore = score;
-                best = { object.time, object.x, 0.f };
-            }
+        // Reuse the geometry scorer: it chooses an actual gameplay object
+        // start with the lowest nearby density and the largest surrounding gap.
+        const auto gameplayBoundary = findBestGameplayBoundary(
+            objects,
+            minimumTime,
+            maximumTime,
+            preferredTime
+        );
+        if (std::isfinite(gameplayBoundary.time) &&
+            std::isfinite(gameplayBoundary.x) &&
+            gameplayBoundary.time >= minimumTime &&
+            gameplayBoundary.time <= maximumTime &&
+            gameplayBoundary.x > 0.f &&
+            gameplayBoundary.x < endX) {
+            return { gameplayBoundary.time, gameplayBoundary.x, 0.f };
         }
 
-        // If the allowed interval contains no gameplay objects, search the
-        // native timeline for the quietest point instead of using a percentage.
-        if (!std::isfinite(bestScore)) {
-            constexpr float SEARCH_STEP_SECONDS = 0.25f;
-            for (float candidateTime = minimumTime;
-                 candidateTime <= maximumTime + 0.001f;
-                 candidateTime += SEARCH_STEP_SECONDS) {
-                const float candidateX = getSectionBoundaryX(
-                    editor,
-                    candidateTime,
-                    totalDuration,
-                    endX,
-                    hasVerifiedTime
-                );
-                if (!std::isfinite(candidateX) ||
-                    candidateX <= 0.f ||
-                    candidateX >= endX) {
-                    continue;
-                }
+        // If there is no gameplay object in the allowed interval, search the
+        // native timeline for its least active point rather than using a ratio.
+        SectionAnchor best;
+        float bestScore = std::numeric_limits<float>::infinity();
+        constexpr float SEARCH_STEP_SECONDS = 0.25f;
+        for (float candidateTime = minimumTime;
+             candidateTime <= maximumTime + 0.001f;
+             candidateTime += SEARCH_STEP_SECONDS) {
+            const float candidateX = getSectionBoundaryX(
+                editor,
+                candidateTime,
+                totalDuration,
+                endX,
+                hasVerifiedTime
+            );
+            if (!std::isfinite(candidateX) ||
+                candidateX <= 0.f ||
+                candidateX >= endX) {
+                continue;
+            }
 
-                const float score =
-                    getLocalActivityScore(objects, candidateTime) +
-                    std::abs(candidateTime - preferredTime) * 0.012f;
-                if (score < bestScore) {
-                    bestScore = score;
-                    best = { candidateTime, candidateX, 0.f };
-                }
+            const float score =
+                getLocalActivityScore(objects, candidateTime) +
+                std::abs(candidateTime - preferredTime) * 0.012f;
+            if (score < bestScore) {
+                bestScore = score;
+                best = { candidateTime, candidateX, 0.f };
             }
         }
 
@@ -471,7 +405,7 @@ namespace {
         timedObjects.reserve(analysisObjects.size());
 
         for (const auto& object : analysisObjects) {
-            const float time = getTimelineTimeAtX(
+            const float time = getTimeAtX(
                 editor,
                 object.x,
                 totalDuration,
@@ -479,7 +413,7 @@ namespace {
                 usesVerifiedTime
             );
             if (!std::isfinite(time) || time <= 0.f || time >= totalDuration) continue;
-            timedObjects.push_back({ time, object.x, object.type });
+            timedObjects.push_back({ object.x, time, object.type });
         }
 
         std::sort(timedObjects.begin(), timedObjects.end(),
