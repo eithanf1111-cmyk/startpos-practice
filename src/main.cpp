@@ -426,7 +426,8 @@ namespace {
             }
             if (shortSectionIndex == boundaries.size()) {
                 boundaries.pop_back();
-                if (boundaries.empty()) return;
+                ++mergedCount;
+                if (boundaries.empty()) return mergedCount;
                 continue;
             }
 
