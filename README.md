@@ -6,8 +6,7 @@ A Geode mod for Geometry Dash that records player paths from the pause menu, imp
 
 The mod creates two kinds of practice positions when you click **Place SPs** in the editor:
 
-- **Coverage positions:** at 25%, 50%, and 75% progress, so the practice copy covers the whole level.
-- **Difficulty positions:** extra Start Positions shortly before sections that look challenging based on their gameplay objects.
+- **Section positions:** extra Start Positions at the starts of time-balanced practice sections. Each section is planned to last between 7 and 25 seconds.
 
 Generation is manual: opening a level does not change it. The editor has **Load** and **Place** controls arranged horizontally to the left of the right-hand tool column. Load opens a file picker for a JSON macro; Place generates the positions. Recording is controlled from the playtest pause menu, so it no longer takes up space beside the editor tools. Existing Start Positions are preserved, and the mod checks for an existing Start Position near each suggestion before creating another one.
 
@@ -39,11 +38,18 @@ The current ToastyReplay release metadata lists Geometry Dash 2.2081 and Geode 5
 
 Other recorders that only save button press/release events (for example, `.gdm` input macros) do not contain the positions StartPos Practice needs.
 
-## Progress calculation
+## Section-based Start Position placement
 
-For levels with a saved 2.2+ verification time, the mod converts 25%, 50%, and 75% of the saved time into positions using Geometry Dash's native `LevelEditorLayer::posForTime()` function. The timestamp is stored in 240 Hz ticks.
+Clicking **Place** divides the level into practice sections, targeting lengths between **7 and 25 seconds**.
 
-For unverified / legacy levels, it uses the game's calculated spatial level length (`m_levelLength`). If that value is not initialized, it falls back to the rightmost object plus an end-wall padding estimate.
+1. The planner first uses the level's saved verification timestamp and Geometry Dash's native `LevelEditorLayer::posForTime()` timeline mapping when that information is available.
+2. It creates the smallest number of sections needed to keep sections at or below 25 seconds. The section boundaries are balanced so a leftover few seconds do not become a tiny final section.
+3. Each boundary is adjusted within a small time window to prefer a quieter part of the level. Hazards, rings, pads, and gameplay-transition portals are treated as activity, so a Start Position is less likely to land directly inside a busy sequence.
+4. A Start Position is placed at the beginning of each section after the first. The level's normal starting point already covers section one. Existing Start Positions near a proposed boundary are preserved instead of duplicated.
+5. If the entire level is shorter than 7 seconds, it remains one section because it cannot be split into sections that all meet the minimum.
+
+For unverified or legacy levels without a saved timestamp, section duration is estimated from level length using an approximate horizontal speed. Those boundaries are therefore less precise than the timeline-based boundaries for verified levels. The mod logs which timing source it used.
+
 
 ## Vertical position estimation
 
@@ -56,23 +62,6 @@ The Y algorithm now uses a recorded player path whenever the mod's recorder or a
 
 **Macro format limitation:** standard GDR macros normally store input events (frame, button, player, press/release). Position data is an optional bot-specific extension, not a guaranteed field in every macro. An input-only macro cannot tell this mod the exact Y coordinate of the player, so the importer reports that it has no usable Y path instead of inventing one. The built-in recorder avoids this limitation by recording player X/Y positions itself. The current importer reads JSON macros (for example `.gdr.json`); binary `.gdr` files are not supported yet.
 
-## Difficulty-analysis algorithm
-
-The first version uses a geometry-based heuristic. It does not claim to know the exact difficulty of a section; it identifies likely demanding areas from object layout.
-
-1. Collect hazards, interactive objects (rings and pads), and gameplay-transition portals. Ordinary decoration and solid blocks are ignored so visual clutter does not automatically count as difficulty.
-2. Sort those objects by horizontal position.
-3. Scan the level using overlapping 600-unit windows, advancing 300 units at a time.
-4. Give each window a score from:
-   - hazard density (45%)
-   - closely spaced hazards, within 110 units (25%)
-   - interactive objects (15%)
-   - gameplay-transition portals (15%)
-5. Keep local score peaks above a minimum threshold. This prevents every overlapping window from becoming a separate suggestion.
-6. Place each difficulty Start Position 150 units before the first hazard in its window, giving the player a short lead-in.
-7. Prefer the highest-scoring sections first, enforce at least 700 units between difficulty suggestions, and cap the number of extra difficulty positions at eight.
-
-The 25%, 50%, and 75% coverage positions are always considered independently of the difficulty suggestions.
 
 ## Limitations
 
