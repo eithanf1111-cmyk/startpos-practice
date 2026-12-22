@@ -821,7 +821,15 @@ namespace {
                     FLAlertLayer::create("Save Cancelled", g_lastSaveError.c_str(), "OK")->show();
                     return;
                 }
-                auto path = result.unwrap();
+                auto selectedPath = result.unwrap();
+                if (!selectedPath) {
+                    g_isSavingMacro = false;
+                    g_hasPendingRecording = true;
+                    g_lastSaveError = "Save was cancelled. Your recording is still in memory; press Save Macro in the pause menu to choose a location.";
+                    FLAlertLayer::create("Save Cancelled", g_lastSaveError.c_str(), "OK")->show();
+                    return;
+                }
+                auto path = *selectedPath;
                 if (path.extension().empty()) path += ".json";
                 auto merged = buildUsablePathSamples(recordedSnapshot);
                 const std::string json = makePlayerPathJson(merged, levelID);
