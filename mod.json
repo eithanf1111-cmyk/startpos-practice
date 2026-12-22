@@ -8,7 +8,7 @@
   },
   "id": "eithanf1111.startpos-practice",
   "name": "StartPos Practice",
-  "version": "v1.8.0",
+  "version": "v1.9.0",
   "developer": "eithanf1111",
-  "description": "Records player paths, imports position-aware GDR JSON anchors, and generates practice Start Positions."
+  "description": "Records player paths in normal and practice mode, saves to a chosen location, and generates practice Start Positions."
 }
